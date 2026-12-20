@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.4 — 2026-12-20
+**Fixed**
+- **Chat:** sending a new message while a reply (especially a web search) is still running no longer mixes up or loses replies; Stop also stops searches and memory lookups at once.
+- **Web search:** local and network pages are blocked more completely, including IPv4-mapped IPv6 addresses.
+- **Servers:** if the chat model, voice recognition or memory stops, Murmur restarts it a few times on its own; another program squatting on its port is no longer mistaken for it.
+- **Type by voice:** your clipboard is put back only if Murmur’s text is still on it — a fresh copy is never overwritten.
+- **Misc:** a conversation a reply is still being written into can’t be deleted; an interrupted memory-model download now resumes instead of failing forever; the window comes back on screen after a monitor change; the update-check setting applies immediately; very large imported files are refused with a message instead of freezing Murmur.
+
 ## 0.8.3 — 2026-12-20
 **Fixed**
 - **Memory:** if the embedding model process stops, waiting searches now fail with an error instead of hanging.

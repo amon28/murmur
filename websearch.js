@@ -117,7 +117,37 @@ async function search(query, { max = 6 } = {}) {
 
 // Pages on this PC or the local network are never opened (a model could otherwise point the browser at a router or a local
 // server). A name that cannot be looked up is not opened either. Answers are kept a few minutes per host name.
-const PRIVATE = (a) => /^(127\.|10\.|192\.168\.|169\.254\.|0\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a) || a === '::1' || a === '::' || /^f[cd]|^fe80/i.test(a) || /^::ffff:(127|10|192\.168|169\.254|0)\./i.test(a)
+const ipv4Private = (a, b, c, d) => a === 0 || a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127)
+function ipv6Groups(host) {
+  let h = String(host).toLowerCase()
+  const dotted = h.match(/^(.+:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+  if (dotted) {
+    const o = dotted.slice(2).map(Number)
+    if (o.some((x) => x > 255)) return null
+    h = dotted[1] + ((o[0] << 8) | o[1]).toString(16) + ':' + ((o[2] << 8) | o[3]).toString(16)
+  }
+  const halves = h.split('::')
+  if (halves.length > 2) return null
+  const left = halves[0] ? halves[0].split(':').filter(Boolean) : []
+  const right = halves.length === 2 ? (halves[1] ? halves[1].split(':').filter(Boolean) : []) : []
+  if (halves.length === 1 && left.length !== 8) return null
+  if (left.length + right.length > 8) return null
+  const groups = [...left, ...Array(8 - left.length - right.length).fill('0'), ...right].map((x) => parseInt(x, 16))
+  return groups.length === 8 && groups.every((x) => Number.isInteger(x) && x >= 0 && x <= 65535) ? groups : null
+}
+function PRIVATE(a) {
+  if (net.isIP(a) === 4) return ipv4Private(...a.split('.').map(Number))
+  if (net.isIP(a) !== 6) return false
+  const g = ipv6Groups(a)
+  if (!g) return true // unparsable IPv6: treat as local rather than wave it through
+  const embedded = (x, y) => ipv4Private(x >> 8, x & 255, y >> 8, y & 255)
+  const mapped = g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff // ::ffff:a.b.c.d (URLs canonicalize this to hex, e.g. ::ffff:7f00:1)
+  const compatible = g.slice(0, 6).every((x) => x === 0)
+  const nat64 = g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)
+  if (mapped || compatible || nat64) return embedded(g[6], g[7])
+  if (g[0] === 0x2002) return embedded(g[1], g[2]) // 6to4 carries its IPv4 in the next 32 bits
+  return g.every((x) => x === 0) || (g.slice(0, 7).every((x) => x === 0) && g[7] === 1) || (g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xfe00) === 0xfc00
+}
 const hostCheck = new Map()
 async function unsafe(url) {
   let u; try { u = new URL(url) } catch { return 'bad address' }
@@ -126,10 +156,10 @@ async function unsafe(url) {
   if (/^localhost$|\.localhost$|\.local$|\.internal$|\.lan$/i.test(host)) return 'local address'
   if (net.isIP(host)) return PRIVATE(host) ? 'local address' : null
   const hit = hostCheck.get(host)
-  if (hit && Date.now() - hit.at < 5 * 60e3) return hit.why
+  if (hit && Date.now() - hit.at < 15e3) return hit.why
   let why = null
   try { if ((await dns.lookup(host, { all: true })).some(({ address }) => PRIVATE(address))) why = 'local address' } catch { why = 'address not found' }
-  hostCheck.set(host, { why, at: Date.now() })
+  if (!why) hostCheck.set(host, { why, at: Date.now() })
   return why
 }
 

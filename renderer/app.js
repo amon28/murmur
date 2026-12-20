@@ -957,7 +957,8 @@ async function renderChats() {
       const name = el('input'); name.value = c.title
       t.firstChild.replaceWith(name); name.focus(); name.select()
       name.onclick = (ev) => ev.stopPropagation()
-      const done = async (keep) => { if (keep) await M.chat.rename(c.id, name.value); renderChats(); if (c.id === convId) loadHistory() }
+      let finished = false
+      const done = async (keep) => { if (finished) return; finished = true; if (keep) await M.chat.rename(c.id, name.value); renderChats(); if (c.id === convId) loadHistory() }
       name.onkeydown = (ev) => { ev.stopPropagation(); if (ev.key === 'Enter') done(true); if (ev.key === 'Escape') done(false) }
       name.onblur = () => done(true)
     }

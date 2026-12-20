@@ -11,21 +11,28 @@ port.on('message', async ({ data: m }) => {
     try {
       const { pipeline, env, AutoConfig } = await import('@huggingface/transformers')
       fs.mkdirSync(m.dir, { recursive: true })
-      env.allowLocalModels = true
       env.localModelPath = m.dir
       env.cacheDir = m.dir
-      env.allowRemoteModels = !fs.existsSync(path.join(m.dir, m.model, 'tokenizer.json'))
       let last = 0
       const progress_callback = (p) => {
         if (p.status !== 'progress' || !p.total || p.total < 5e6) return
         const pct = Math.floor(p.progress)
         if (pct !== last) { last = pct; port.postMessage({ type: 'progress', file: path.basename(p.file), pct }) }
       }
-      // EmbeddingGemma 2 also has image and audio encoders (~550 MB) that text never uses; without their configs they are neither
-      // downloaded nor loaded (same vectors for text)
-      const config = await AutoConfig.from_pretrained(m.model)
-      delete config.vision_config; delete config.audio_config
-      extractor = await pipeline('feature-extraction', m.model, { dtype: m.dtype || 'q8', config, progress_callback, session_options: { intraOpNumThreads: 2, interOpNumThreads: 1 } })
+      const load = async (remoteOnly) => {
+        last = 0
+        env.allowLocalModels = !remoteOnly
+        env.allowRemoteModels = true
+        // EmbeddingGemma 2 also has image and audio encoders (~550 MB) that text never uses; without their configs they are neither
+        // downloaded nor loaded (same vectors for text)
+        const config = await AutoConfig.from_pretrained(m.model)
+        delete config.vision_config; delete config.audio_config
+        return pipeline('feature-extraction', m.model, { dtype: m.dtype || 'q8', config, progress_callback, session_options: { intraOpNumThreads: 2, interOpNumThreads: 1 } })
+      }
+      // A first download interrupted after tokenizer.json landed must not strand the rest locally:
+      // if the local load fails, retry from the hub instead of failing the same way on every start.
+      const localStart = fs.existsSync(path.join(m.dir, m.model, 'tokenizer.json'))
+      try { extractor = await load(false) } catch (e) { if (!localStart) throw e; extractor = await load(true) }
       // EmbeddingGemma was trained with task prefixes; other models get plain text
       prefixes = /embeddinggemma/i.test(m.model) ? { query: 'task: search result | query: ', doc: 'title: none | text: ' } : { query: '', doc: '' }
       port.postMessage({ type: 'ready' })
