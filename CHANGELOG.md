@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.3 — 2026-12-20
+**Fixed**
+- **Memory:** if the embedding model process stops, waiting searches now fail with an error instead of hanging.
+- **Web search:** pages can no longer use scripts or requests to reach this PC or the local network; only public web addresses are opened.
+- **Already-running chat model:** Murmur now checks that the server on its port is the configured model before using it.
+- **Snippets:** typed and copied text containing `$` sequences (like `$&`) now stays exactly as written.
+- **Settings:** saved settings are checked for known keys and sane values, so a bad value cannot be stored by mistake.
+
 ## 0.8.2 — 2026-11-25
 **New**
 - **Edit and branches:** ✎ under your message changes it and sends it again; ↻ under a reply writes it again. The old versions stay: switch with ‹ 2/3 › under the message, and everything after it switches too.
