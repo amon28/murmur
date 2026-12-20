@@ -40,7 +40,13 @@ async function ensure() {
     await context.route('**/*', async (route) => {
       const req = route.request(), type = req.resourceType()
       if (['image', 'font', 'media'].includes(type)) return route.abort()
-      if (req.isNavigationRequest() || type === 'document') { const why = await unsafe(req.url()); if (why) return route.abort('blockedbyclient') }
+      const url = req.url()
+      // data/blob/about belong to an already checked origin; everything else that leaves this PC - navigations, scripts,
+      // styles, fetch/XHR and websockets - must not point at this PC or the local network either
+      if (!/^(data|blob|about|chrome-extension|devtools):/i.test(url) && /^(https?|wss?):\/\//i.test(url)) {
+        const why = await unsafe(url.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:'))
+        if (why) return route.abort('blockedbyclient')
+      }
       return route.continue()
     })
     await context.addInitScript(() => { Object.defineProperty(navigator, 'webdriver', { get: () => undefined }) })

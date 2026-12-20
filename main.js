@@ -167,6 +167,29 @@ async function ping(url, ms = 1500, headers = {}) {
   try { const r = await fetch(url, { headers, signal: AbortSignal.timeout(ms) }); return r.ok } catch { return false }
 }
 
+// A healthy /health is not enough to trust whoever is on the chat port: Murmur sends it prompts built from notes and
+// profile facts. Only adopt a server already running there when its model list names Murmur's alias (what Murmur
+// starts with --alias murmur) or the configured model file, as a manually started llama-server reports it.
+async function looksLikeMurmurLlm(port) {
+  const model = String(settings.llmModel || '')
+  const modelName = model.split(/[\\/]/).pop()
+  const stem = modelName.replace(/\.gguf$/i, '')
+  const candidates = [model, modelName, stem].filter(Boolean).map((s) => String(s).toLowerCase())
+  const matches = (id) => {
+    if (!id) return false
+    const v = String(id).toLowerCase()
+    return v === 'murmur' || candidates.some((c) => v === c || v.endsWith('/' + c) || v.endsWith('\\' + c))
+  }
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/v1/models`, { signal: AbortSignal.timeout(1500) })
+    if (!r.ok) return false
+    const j = await r.json().catch(() => null)
+    const entries = Array.isArray(j?.data) ? j.data : []
+    const ids = entries.flatMap((m) => [m?.id, ...(Array.isArray(m?.aliases) ? m.aliases : [])])
+    return ids.some((id) => matches(String(id || '')))
+  } catch { return false }
+}
+
 function startProcess(name, exe, args, healthUrl, readyMs = 180000, headers = {}) {
   if (!fs.existsSync(exe)) { setState(name, 'error', `not found: ${exe}`); return }
   // the key is never written to the log
@@ -228,9 +251,10 @@ async function startLlmNow() {
     return setState('llm', ok ? 'ready' : 'error', ok ? settings.externalModel : `no answer from ${settings.externalUrl}`)
   }
   const port = Number(settings.llmPort)
-  // a server Murmur did not start (it was already running): used as it is, its slots and key unknown.
-  // Murmur's own server is always restarted, so new settings take effect.
-  if (!servers.llm?.proc && await ping(`http://127.0.0.1:${port}/health`)) { llmSlots = 1; llmKey = ''; return setState('llm', 'ready', `already running on :${port}`) }
+  // A server Murmur did not start (it was already running) is adopted only when its model list identifies it as the
+  // configured model; otherwise Murmur starts its own server below. Murmur's own server is always restarted, so
+  // new settings take effect.
+  if (!servers.llm?.proc && await ping(`http://127.0.0.1:${port}/health`) && await looksLikeMurmurLlm(port)) { llmSlots = 1; llmKey = ''; return setState('llm', 'ready', `already running on :${port}`) }
   await stopProcess('llm')
   if (!fs.existsSync(settings.llmModel)) return setState('llm', 'missing', 'model not downloaded yet — open Setup')
   llmKey = crypto.randomBytes(24).toString('hex')
@@ -290,13 +314,20 @@ async function ready(name, ms) {
 
 let embedder = null, embedSeq = 0
 const embedWaiting = new Map()
+function rejectEmbedWaiters(message) {
+  if (!embedWaiting.size) return
+  const err = new Error(message)
+  for (const [, w] of embedWaiting) w.reject(err)
+  embedWaiting.clear()
+}
 function startEmbedder() {
   try { embedder?.kill() } catch {}
-  for (const [, w] of embedWaiting) w.reject(new Error('embedder restarted'))
-  embedWaiting.clear()
+  rejectEmbedWaiters('embedder restarted')
   setState('memory', 'starting', settings.embedModel.split('/').pop())
-  embedder = utilityProcess.fork(path.join(__dirname, 'embedder.mjs'), [], { serviceName: 'Murmur embedder' })
-  embedder.on('message', (m) => {
+  const proc = utilityProcess.fork(path.join(__dirname, 'embedder.mjs'), [], { serviceName: 'Murmur embedder' })
+  embedder = proc
+  proc.on('message', (m) => {
+    if (embedder !== proc) return
     if (m.type === 'ready') { setState('memory', 'ready', settings.embedModel.split('/').pop()); indexNotes().then(indexChats) }
     else if (m.type === 'progress') setState('memory', 'starting', `downloading ${m.file} ${m.pct}%`)
     else if (m.type === 'error' && m.id == null) setState('memory', 'error', m.error)
@@ -306,8 +337,12 @@ function startEmbedder() {
       m.error ? w.reject(new Error(m.error)) : w.resolve(m.vectors)
     }
   })
-  embedder.on('exit', () => { if (servers.memory?.state !== 'error') setState('memory', 'error', 'embedder stopped') })
-  embedder.postMessage({ type: 'load', dir: settings.embedDir, model: settings.embedModel, dtype: settings.embedDtype })
+  proc.on('exit', () => {
+    if (embedder !== proc) return
+    rejectEmbedWaiters('embedder stopped')
+    if (servers.memory?.state !== 'error') setState('memory', 'error', 'embedder stopped')
+  })
+  proc.postMessage({ type: 'load', dir: settings.embedDir, model: settings.embedModel, dtype: settings.embedDtype })
 }
 function embed(texts, kind) {
   if (servers.memory?.state !== 'ready') return Promise.reject(new Error('memory not ready'))
@@ -1486,9 +1521,44 @@ function foundModels() {
   return list
 }
 ipcMain.handle('settings:get', () => ({ settings, defaults: DEFAULTS, found: foundModels(), dataDir: DATA }))
+// Only known settings, with the right shape, may be saved through IPC: the renderer is trusted, but a bad or
+// stray value here would otherwise be persisted and handed to the servers Murmur spawns.
+function cleanSettingsUpdate(next) {
+  if (!next || typeof next !== 'object' || Array.isArray(next)) return {}
+  const out = {}
+  const str = (v, max) => (typeof v === 'string' && v.length <= max ? v : undefined)
+  const num = (v, lo, hi) => { const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v; return typeof n === 'number' && Number.isFinite(n) && n >= lo && n <= hi ? n : undefined }
+  const int = (v, lo, hi) => { const n = num(v, lo, hi); return n !== undefined && Number.isInteger(n) ? n : undefined }
+  const boolKeys = ['thinking', 'tidyNotes', 'learn', 'alwaysOnTop', 'closeToTray', 'startAtLogin', 'recallChats', 'whisperHints', 'autoUpdate']
+  for (const k of boolKeys) if (typeof next[k] === 'boolean') out[k] = next[k]
+  const intRanges = { llmPort: [1, 65535], whisperPort: [1, 65535], llmCtx: [128, 2097152], recallCount: [0, 100], silenceMs: [10, 300000], earsIdleMin: [0, 10080], llmIdleMin: [0, 10080] }
+  for (const [k, [lo, hi]] of Object.entries(intRanges)) { const v = int(next[k], lo, hi); if (v !== undefined) out[k] = v }
+  const numRanges = { temperature: [0, 5], vadLevel: [0, 1], recallMin: [0, 1] }
+  for (const [k, [lo, hi]] of Object.entries(numRanges)) { const v = num(next[k], lo, hi); if (v !== undefined) out[k] = v }
+  const enumKeys = { llmMode: ['managed', 'external'], webSearch: ['auto', 'button', 'off'], embedDtype: ['q8', 'q4', 'fp16', 'fp32'], vad: ['silero', 'level'] }
+  for (const [k, ok] of Object.entries(enumKeys)) if (ok.includes(next[k])) out[k] = next[k]
+  const strLimits = { llamaServer: 4096, llmModel: 4096, llmDraft: 4096, llmVision: 4096, whisperServer: 4096, whisperModel: 4096, embedDir: 4096, embedModel: 512, externalModel: 512, externalKey: 1024, micDevice: 512, hotkeyShow: 128, hotkeyDictate: 128, hotkeyScreen: 128, hotkeyType: 128, llmArgs: 8000, systemPrompt: 100000 }
+  for (const [k, max] of Object.entries(strLimits)) { const v = str(next[k], max); if (v !== undefined) out[k] = v }
+  if (typeof next.whisperLang === 'string' && (next.whisperLang === '' || /^[A-Za-z0-9_-]{1,32}$/.test(next.whisperLang))) out.whisperLang = next.whisperLang
+  if (typeof next.externalUrl === 'string' && next.externalUrl.length <= 2048) {
+    if (next.externalUrl === '') out.externalUrl = ''
+    else try { const u = new URL(next.externalUrl); if (u.protocol === 'http:' || u.protocol === 'https:') out.externalUrl = next.externalUrl } catch {}
+  }
+  if (Array.isArray(next.snippets)) {
+    const list = []
+    for (const s of next.snippets.slice(0, 1000)) {
+      if (!s || typeof s !== 'object') continue
+      const name = str(s.name, 128), text = str(s.text, 100000)
+      if (!name || !/^[\w-]+$/.test(name) || text === undefined) continue
+      list.push({ name, text, send: typeof s.send === 'boolean' ? s.send : true })
+    }
+    out.snippets = list
+  }
+  return out
+}
 ipcMain.handle('settings:set', (_e, next) => {
   const before = settings
-  settings = { ...settings, ...next }
+  settings = { ...settings, ...cleanSettingsUpdate(next) }
   writeJson(SETTINGS_FILE, settings)
   const changed = (keys) => keys.some((k) => String(before[k]) !== String(settings[k]))
   if (changed(['llmMode', 'llamaServer', 'llmModel', 'llmDraft', 'llmVision', 'llmPort', 'llmCtx', 'llmArgs', 'externalUrl', 'externalModel', 'externalKey'])) startLlm()

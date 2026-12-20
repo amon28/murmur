@@ -543,11 +543,12 @@ const snippets = () => (settings.snippets || []).filter((x) => x?.name && x.text
 async function expandSnippet(sn, typed) {
   let text = sn.text
   if (/\{\{text\}\}/.test(text) && !typed) typed = (await M.clipboardText().catch(() => '')) || ''
-  if (/\{\{clipboard\}\}/.test(text)) text = text.replace(/\{\{clipboard\}\}/g, (await M.clipboardText().catch(() => '')) || '')
+  // replacer functions, so $ sequences ($&, $', $$) in the user's own text stay literal instead of expanding
+  if (/\{\{clipboard\}\}/.test(text)) { const clip = (await M.clipboardText().catch(() => '')) || ''; text = text.replace(/\{\{clipboard\}\}/g, () => clip) }
   const now = new Date()
   text = text.replace(/\{\{date\}\}/g, now.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }))
     .replace(/\{\{time\}\}/g, now.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }))
-  text = /\{\{text\}\}/.test(text) ? text.replace(/\{\{text\}\}/g, typed) : typed ? `${text}\n\n${typed}` : text
+  text = /\{\{text\}\}/.test(text) ? text.replace(/\{\{text\}\}/g, () => typed) : typed ? `${text}\n\n${typed}` : text
   return text
 }
 // puts the snippet in the box (caret at {{cursor}}), or sends it
