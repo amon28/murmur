@@ -213,4 +213,56 @@ function allMessages(list, out = []) {
   return out
 }
 
-module.exports = { smallTalk, noiseFloor, forkAt, switchFork, allMessages, settleIntent, NOTE_HINT, PAST_HINT, splitArgs, dropSpecArgs, argValue, firstWords, keyWords, STOP, parseWhen, extractNoteBlocks, CHARS_PER_TOKEN, fitWindow, shareFileChars, INTENT, INTENT_SCHEMA, intentUserText, intentByWords, ASK_PAST, ASK_NOTE, SAVE_NOTE, whisperHints, newerVersion, parseChangelog }
+// Whisper sometimes repeats the hint list back on silence: two or more of the names, comma after comma, and nothing else.
+// One name alone is kept (it may well be what was said), and so is a word that only happens to be inside a name.
+function isHintEcho(prompt, text) {
+  const parts = (t) => String(t || '').toLowerCase().split(',').map((x) => x.replace(/[.!?]+$/, '').trim()).filter(Boolean)
+  const said = parts(text), names = new Set(parts(prompt))
+  return said.length > 1 && said.every((x) => names.has(x))
+}
+
+// ---------- repeating reminders ----------
+const REPEATS = ['daily', 'weekdays', 'weekly', 'monthly']
+// The first time after `now` that a reminder first set for `from` comes round again, at the same local time of day.
+// Always counted from the first time, so "monthly on the 31st" falls on the 28th in February and on the 31st again in March.
+function nextRepeat(from, repeat, now = Date.now()) {
+  if (!REPEATS.includes(repeat) || !Number.isFinite(from)) return null
+  const d = new Date(from), at = (y, m, day) => new Date(y, m, day, d.getHours(), d.getMinutes()).getTime()
+  if (repeat === 'monthly') {
+    const n = new Date(Math.max(now, from))
+    for (let k = Math.max(1, (n.getFullYear() - d.getFullYear()) * 12 + n.getMonth() - d.getMonth()); ; k++) {
+      const last = new Date(d.getFullYear(), d.getMonth() + k + 1, 0).getDate()
+      const t = at(d.getFullYear(), d.getMonth() + k, Math.min(d.getDate(), last))
+      if (t > now) return t
+    }
+  }
+  const step = repeat === 'weekly' ? 7 : 1
+  // start close to now, so one left alone for years does not count day by day
+  for (let k = Math.max(1, Math.floor((now - from) / 864e5 / step) - 1); ; k++) {
+    const t = at(d.getFullYear(), d.getMonth(), d.getDate() + k * step), wd = new Date(t).getDay()
+    if (t > now && !(repeat === 'weekdays' && (wd === 0 || wd === 6))) return t
+  }
+}
+
+// ---------- conversations as text ----------
+// one line for the lists: no code, table or other Markdown marks
+function previewText(md, max = 120) {
+  return String(md || '').replace(/```[\s\S]*?(```|$)/g, ' [code] ').replace(/^\s*\|?[\s:|-]*-{3,}[\s:|-]*$/gm, ' ').replace(/^\s*[-*+]\s+/gm, '')
+    .replace(/[*_`#>]+/g, '').replace(/\s*\|\s*/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
+}
+// a conversation (the branch on screen) as a Markdown file
+function chatToMarkdown(c) {
+  const time = (t) => (t ? new Date(t).toLocaleString() : '')
+  const out = [`# ${c.title}`, `*${time(c.created)}*`]
+  for (const m of c.messages) {
+    const files = (m.attachments || []).map((a) => `📎 ${a.name}`).join('\n')
+    const body = [files, String(m.content || '').trim()].filter(Boolean).join('\n\n')
+    if (!body) continue
+    const sources = (m.sources || []).map((s) => `- [${String(s.title || s.url).replace(/[[\]]/g, '')}](${s.url})`).join('\n')
+    out.push(`## ${m.role === 'user' ? 'You' : 'Murmur'}${m.at ? ' · ' + time(m.at) : ''}\n\n${body}${sources ? '\n\nSources:\n' + sources : ''}`)
+  }
+  return out.join('\n\n') + '\n'
+}
+const fileName = (t, fallback = 'note') => String(t || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '').slice(0, 60).trim().replace(/\.+$/, '') || fallback
+
+module.exports = { isHintEcho, REPEATS, nextRepeat, previewText, chatToMarkdown, fileName, smallTalk, noiseFloor, forkAt, switchFork, allMessages, settleIntent, NOTE_HINT, PAST_HINT, splitArgs, dropSpecArgs, argValue, firstWords, keyWords, STOP, parseWhen, extractNoteBlocks, CHARS_PER_TOKEN, fitWindow, shareFileChars, INTENT, INTENT_SCHEMA, intentUserText, intentByWords, ASK_PAST, ASK_NOTE, SAVE_NOTE, whisperHints, newerVersion, parseChangelog }

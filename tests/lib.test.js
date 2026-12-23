@@ -147,3 +147,34 @@ test('recall: small talk, and the noise floor', () => {
   assert.equal(L.noiseFloor([0.6, 0.7], 0.65), 0.65, 'too few to tell: the plain minimum')
   assert.equal(L.noiseFloor(hello, 0.65, 0), 0.65, 'margin 0: the plain minimum')
 })
+
+test('isHintEcho: only the list itself is an echo, never something said', () => {
+  const hints = 'Chicago, Mochi, Tita Baby'
+  assert.ok(L.isHintEcho(hints, 'Chicago, Mochi, Tita Baby.')); assert.ok(L.isHintEcho(hints, 'mochi, chicago'))
+  for (const said of ['Hi.', 'Mochi', 'I went to Chicago, Mochi came too', 'a, b', '']) assert.equal(L.isHintEcho(hints, said), false, said)
+  assert.equal(L.isHintEcho('', 'one, two'), false)
+})
+
+test('nextRepeat: same time of day, on the right days', () => {
+  const d = (...a) => new Date(...a).getTime(), is = (got, ...a) => assert.equal(new Date(got).toString(), new Date(...a).toString())
+  const wed = d(2026, 11, 23, 9, 30) // a Wednesday
+  is(L.nextRepeat(wed, 'daily', wed), 2026, 11, 24, 9, 30)
+  is(L.nextRepeat(wed, 'daily', d(2027, 2, 1, 9, 29)), 2027, 2, 1, 9, 30)
+  is(L.nextRepeat(wed, 'daily', d(2027, 2, 1, 9, 30)), 2027, 2, 2, 9, 30)
+  is(L.nextRepeat(wed, 'weekdays', d(2026, 11, 25, 10)), 2026, 11, 28, 9, 30) // Friday -> Monday
+  is(L.nextRepeat(wed, 'weekly', wed), 2026, 11, 30, 9, 30)
+  is(L.nextRepeat(wed, 'weekly', d(2027, 0, 1)), 2027, 0, 6, 9, 30)
+  const last = d(2026, 0, 31, 8)
+  is(L.nextRepeat(last, 'monthly', last), 2026, 1, 28, 8); is(L.nextRepeat(last, 'monthly', d(2026, 1, 28, 8)), 2026, 2, 31, 8) // the 31st comes back
+  is(L.nextRepeat(last, 'monthly', d(2028, 1, 1)), 2028, 1, 29, 8)
+  for (const bad of [undefined, null, 'hourly']) assert.equal(L.nextRepeat(wed, bad, wed), null)
+  assert.equal(L.nextRepeat(null, 'daily', wed), null)
+})
+
+test('previewText, chatToMarkdown, fileName', () => {
+  assert.equal(L.previewText('Plan:\n\n| Day | What |\n|---|---|\n| Sat | **Beach** |\n\n```js\nx()\n```\n- one'), 'Plan: Day What Sat Beach [code] one')
+  assert.equal(L.previewText('```unfinished'), '[code]'); assert.equal(L.previewText(null), '')
+  const out = L.chatToMarkdown({ title: 'Trip', created: 1, messages: [{ role: 'user', content: 'Hi', at: 1, attachments: [{ name: 'a.pdf' }] }, { role: 'assistant', content: '', stopped: true }, { role: 'assistant', content: 'Hello', at: 2, sources: [{ title: 'A [b]', url: 'https://x.y' }] }] })
+  assert.match(out, /^# Trip\n/); assert.match(out, /📎 a\.pdf\n\nHi/); assert.match(out, /- \[A b\]\(https:\/\/x\.y\)/); assert.equal(out.match(/^## /gm).length, 2)
+  assert.equal(L.fileName('a/b: c?'), 'ab c'); assert.equal(L.fileName('...'), 'note'); assert.equal(L.fileName('', 'conversation'), 'conversation')
+})

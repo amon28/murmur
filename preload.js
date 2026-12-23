@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('murmur', {
     list: (q) => ipcRenderer.invoke('chat:list', q),
     rename: (id, title) => ipcRenderer.invoke('chat:rename', id, title),
     remove: (id) => ipcRenderer.invoke('chat:delete', id),
+    exportOne: (id) => ipcRenderer.invoke('chat:export', id),
     rate: (conv, at, rating) => ipcRenderer.invoke('chat:rate', conv, at, rating),
     branch: (conv, at, k) => ipcRenderer.invoke('chat:branch', conv, at, k),
     onStart: on('chat:start'), onRecall: on('chat:recall'), onNotice: on('chat:notice'), onToken: on('chat:token'), onDone: on('chat:done'), onThink: on('chat:think'), onStatus: on('chat:status'), onListChanged: on('chats-changed'),

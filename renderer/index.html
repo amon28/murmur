@@ -9,14 +9,14 @@
 </head>
 <body>
   <header class="titlebar">
-    <button id="burger" class="icon" title="Notes and settings" aria-label="Menu">
+    <button id="burger" class="icon" title="Chats, notes and settings" aria-label="Menu">
       <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
     </button>
     <div class="brand">Murmur</div>
     <button id="convTitle" class="conv-title" title="Conversations"></button>
-    <div class="dots" id="dots" title="">
+    <button class="dots" id="dots" aria-label="Status of the models">
       <span data-k="llm" title="Chat model"></span><span data-k="ears" title="Whisper"></span><span data-k="memory" title="Memory"></span>
-    </div>
+    </button>
     <div id="ctx" class="ctx" hidden></div>
     <div class="spacer"></div>
     <button id="newChat" class="icon" title="New conversation" aria-label="New conversation">
@@ -29,7 +29,15 @@
     <button id="close" class="icon" title="Close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
   </header>
 
+  <div id="find" class="find" role="search" hidden>
+    <input id="findText" type="text" placeholder="Find in this conversation" aria-label="Find in this conversation">
+    <span id="findCount" class="muted small-text" aria-live="polite"></span>
+    <button id="findPrev" class="icon" title="Older match (Enter)" aria-label="Older match"><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
+    <button id="findNext" class="icon" title="Newer match (Shift+Enter)" aria-label="Newer match"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+    <button id="findClose" class="icon" title="Close (Esc)" aria-label="Close find"><svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
+  </div>
   <main id="chat" class="chat" aria-live="polite"></main>
+  <div class="to-end"><button id="toEnd" title="Go to the newest message" aria-label="Go to the newest message" hidden><svg viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button></div>
 
   <div id="dictation" class="dictation" hidden>
     <div class="dict-head">
@@ -77,30 +85,35 @@
 
   <footer class="composer">
     <div class="meter" id="meter"><i></i></div>
-    <button id="attach" class="icon" title="Attach files or images (you can also drop or paste them)" aria-label="Attach">
-      <svg viewBox="0 0 24 24"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.6-8.6a3.4 3.4 0 0 1 4.8 4.8l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9"/></svg>
-    </button>
-    <button id="shot" class="icon" title="Ask about part of the screen (Ctrl+Alt+S)" aria-label="Ask about the screen">
-      <svg viewBox="0 0 24 24"><path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3"/><rect x="8" y="9" width="8" height="6" rx="1"/></svg>
-    </button>
-    <button id="web" class="icon" title="Search the web for this message" aria-label="Search the web" aria-pressed="false">
-      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>
-    </button>
-    <textarea id="input" rows="1" placeholder="Message, or click the mic…"></textarea>
-    <button id="talk" class="icon round" title="Talk (click to start, click again to stop; it also stops when you pause)" aria-label="Talk">
-      <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
-    </button>
-    <button id="dictate" class="icon round" title="Dictate a note (Ctrl+Alt+N)" aria-label="Dictate a note">
-      <svg viewBox="0 0 24 24"><path d="M5 4h10l4 4v12H5zM14 4v5h5M8 13h8M8 17h5"/></svg>
-    </button>
-    <button id="send" class="icon round primary" title="Send" aria-label="Send">
-      <svg viewBox="0 0 24 24"><path d="M5 12l14-7-5 14-2-6z"/></svg>
-    </button>
+    <div class="box">
+      <textarea id="input" rows="1" placeholder="Message, or / for commands"></textarea>
+      <div class="tools">
+        <button id="attach" class="icon" title="Attach files or images (you can also drop or paste them)" aria-label="Attach">
+          <svg viewBox="0 0 24 24"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.6-8.6a3.4 3.4 0 0 1 4.8 4.8l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9"/></svg>
+        </button>
+        <button id="shot" class="icon" title="Ask about part of the screen (Ctrl+Alt+S)" aria-label="Ask about the screen">
+          <svg viewBox="0 0 24 24"><path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3"/><rect x="8" y="9" width="8" height="6" rx="1"/></svg>
+        </button>
+        <button id="web" class="icon" title="Search the web for this message" aria-label="Search the web" aria-pressed="false">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>
+        </button>
+        <div class="spacer"></div>
+        <button id="talk" class="icon round talk" title="Talk (click to start, click again to stop; it also stops when you pause)" aria-label="Talk">
+          <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+        </button>
+        <button id="dictate" class="icon round" title="Dictate a note (Ctrl+Alt+N)" aria-label="Dictate a note">
+          <svg viewBox="0 0 24 24"><path d="M5 4h10l4 4v12H5zM14 4v5h5M8 13h8M8 17h5"/></svg>
+        </button>
+        <button id="send" class="icon round primary" title="Send" aria-label="Send">
+          <svg viewBox="0 0 24 24"><path d="M5 12l14-7-5 14-2-6z"/></svg>
+        </button>
+      </div>
+    </div>
   </footer>
 
   <!-- burger drawer -->
   <div id="scrim" class="scrim" hidden></div>
-  <aside id="drawer" class="drawer" aria-hidden="true">
+  <aside id="drawer" class="drawer" inert>
     <nav class="tabs">
       <button data-tab="chats" class="active">Chats</button>
       <button data-tab="notes">Notes</button>
@@ -137,11 +150,11 @@
     <section id="tab-note" class="tab" hidden>
       <div class="row">
         <button id="noteBack" class="ghost small">← Notes</button><div class="spacer"></div>
-        <button id="notePin" class="ghost small" title="Pin to the top of the list">📌</button>
-        <button id="noteRemind" class="ghost small" title="Remind me">⏰</button>
-        <button id="noteAi" class="ghost small" title="Summarize, or make a to-do list">✨</button>
-        <button id="noteAsk" class="ghost small" title="Ask the assistant about this note">Ask</button>
-        <button id="noteDelete" class="ghost small danger" title="Move to Trash">🗑</button>
+        <button id="notePin" class="icon" title="Pin to the top of the list" aria-label="Pin"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/></svg></button>
+        <button id="noteRemind" class="icon" title="Remind me" aria-label="Remind me"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/></svg></button>
+        <button id="noteAi" class="icon" title="Summarize, or make a to-do list" aria-label="Summarize or make a to-do list"><svg viewBox="0 0 24 24"><path d="M11 4l1.8 5.2L18 11l-5.2 1.8L11 18l-1.8-5.2L4 11l5.2-1.8zM18.5 15v5M16 17.5h5"/></svg></button>
+        <button id="noteAsk" class="icon" title="Ask about this note" aria-label="Ask about this note"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H10l-4 4v-4H4z"/></svg></button>
+        <button id="noteDelete" class="icon danger" title="Move to Trash" aria-label="Move to Trash"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg></button>
         <button id="noteEdit" class="primary small">Edit</button>
       </div>
       <div id="noteAiRow" class="row" hidden>
@@ -149,8 +162,9 @@
         <button data-ai="todos" class="ghost small">Make a to-do list</button>
         <span id="noteAiState" class="muted small-text"></span>
       </div>
-      <div id="noteRemindRow" class="row" hidden>
-        <input id="noteRemindAt" type="datetime-local">
+      <div id="noteRemindRow" class="row wrap" hidden>
+        <input id="noteRemindAt" type="datetime-local" aria-label="Remind me at">
+        <select id="noteRepeat" aria-label="Repeat"><option value="">Once</option><option value="daily">Every day</option><option value="weekdays">On weekdays</option><option value="weekly">Every week</option><option value="monthly">Every month</option></select>
         <button id="noteRemindSet" class="primary small">Set</button>
         <button id="noteRemindClear" class="ghost small">Clear</button>
       </div>
@@ -170,7 +184,7 @@
         <div id="youWhen" class="hint"></div>
         <h4>What Murmur knows about you <span id="youCount" class="muted"></span></h4>
         <div id="youFacts" class="facts"></div>
-        <div class="row"><input id="youAdd" placeholder="Tell it something about you…"><button id="youAddBtn" class="ghost small">Add</button></div>
+        <div class="row"><input id="youAdd" aria-label="Tell Murmur something about you" placeholder="Tell it something about you…"><button id="youAddBtn" class="ghost small">Add</button></div>
       </div>
       <div class="row foot">
         <button id="youReflect" class="primary small" title="Think back over recent talks now">Learn now</button>

@@ -5,10 +5,14 @@ const path = require('node:path')
 const fs = require('node:fs')
 const crypto = require('node:crypto')
 const { spawn } = require('node:child_process')
+const { pipeline } = require('node:stream/promises')
 const L = require('./lib')
 const { splitArgs, dropSpecArgs, firstWords, keyWords, parseWhen, CHARS_PER_TOKEN } = L
 
 if (process.env.MURMUR_DATA) app.setPath('userData', process.env.MURMUR_DATA) // a separate copy for testing, with its own lock
+// One Murmur at a time: a second start only brings the open window forward (second-instance below). It ends here, before it
+// reads anything: loading the files can also repair them, which must not happen under the Murmur that is running.
+if (!app.requestSingleInstanceLock()) process.exit(0)
 const DATA = app.getPath('userData')
 const SETTINGS_FILE = path.join(DATA, 'settings.json')
 const HAD_SETTINGS = fs.existsSync(SETTINGS_FILE) // read before anything writes it: an update, not a new install
@@ -116,14 +120,16 @@ function readData(file, fallback, backups = []) {
     const aside = `${file}.corrupt-${Date.now()}`
     try { fs.renameSync(file, aside) } catch {}
     log('could not read', file, e.message, '-> moved to', aside)
-    for (const b of backups) { try { const v = JSON.parse(fs.readFileSync(b, 'utf8')); log('restored from', b); return v } catch {} }
+    // written back at once: the file was moved aside, so without this the next start would find nothing and begin empty
+    for (const b of backups) { try { const v = JSON.parse(fs.readFileSync(b, 'utf8')); log('restored from', b); try { writeJson(file, v) } catch {} return v } catch {} }
     return fallback
   }
 }
 function writeJson(file, value) { const tmp = file + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(value, null, 1)); fs.renameSync(tmp, file) }
 function log(...parts) { try { fs.appendFileSync(LOG_FILE, `[${new Date().toISOString()}] ${parts.join(' ')}\n`) } catch {} }
 
-const parsedSettings = readJson(SETTINGS_FILE, {})
+try { if (fs.statSync(LOG_FILE).size > 5e6) fs.renameSync(LOG_FILE, LOG_FILE + '.old') } catch {} // the log starts over at 5 MB
+const parsedSettings = readData(SETTINGS_FILE, {})
 const parsedSettingsObj = parsedSettings && typeof parsedSettings === 'object' && !Array.isArray(parsedSettings) ? parsedSettings : {}
 let settings = { ...DEFAULTS, ...cleanSettingsUpdate(parsedSettingsObj) }
 // internal keys the settings form never sends, kept across the clean load above
@@ -226,6 +232,12 @@ function startProcess(name, exe, args, healthUrl, readyMs = 180000, headers = {}
   let tail = ''
   const keep = (d) => { tail = (tail + d.toString()).slice(-4000) }
   proc.stdout.on('data', keep); proc.stderr.on('data', keep)
+  // not a program, blocked or no permission: without this the error would take Murmur down
+  proc.on('error', (e) => {
+    log(`${name} could not run`, e.message)
+    if (servers[name]?.proc !== proc || proc.pid) return
+    servers[name].proc = null; setState(name, 'error', `could not be started: ${e.message}`.slice(0, 300))
+  })
   proc.on('exit', (code) => {
     if (servers[name]?.proc !== proc) return
     servers[name].proc = null
@@ -236,8 +248,10 @@ function startProcess(name, exe, args, healthUrl, readyMs = 180000, headers = {}
   const wait = async () => {
     if (servers[name]?.proc !== proc) return
     if (await ping(healthUrl, 1500, headers)) { if (servers[name]?.proc !== proc || proc.exitCode !== null) return; return setState(name, 'ready', servers[name].detail) }
-    if (Date.now() - started > readyMs) return setState(name, 'error', 'did not answer in time')
-    setTimeout(wait, 1000)
+    // a big model on a slow disk can still come up later, so it keeps looking, less often
+    const late = Date.now() - started > readyMs
+    if (late && servers[name].state !== 'error') setState(name, 'error', 'did not answer in time (still trying)')
+    setTimeout(wait, late ? 5000 : 1000)
   }
   wait()
 }
@@ -251,7 +265,7 @@ function stopProcess(name) {
     const done = () => { clearTimeout(t); res() }
     const t = setTimeout(done, 8000)
     p.once('exit', done)
-    try { spawn('taskkill', ['/pid', String(p.pid), '/t', '/f'], { windowsHide: true }) } catch { done() }
+    try { spawn('taskkill', ['/pid', String(p.pid), '/t', '/f'], { windowsHide: true }).on('error', () => { try { p.kill() } catch {} }) } catch { done() }
   })
 }
 
@@ -472,7 +486,7 @@ async function searchNotes(query, count = settings.recallCount, min = settings.r
     scored = scored.filter((x) => x.score >= floor)
   } catch {
     // memory not loaded yet: plain word match
-    const words = q.toLowerCase().split(/\W+/).filter((w) => w.length > 2)
+    const words = q.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2)
     for (const n of notes) {
       const hay = (n.title + ' ' + n.text).toLowerCase()
       const hits = words.filter((w) => hay.includes(w)).length
@@ -556,7 +570,7 @@ function newConv() { const now = Date.now(); const c = { id: crypto.randomUUID()
 function saveConv(c) { if (c.messages.length && convs.has(c.id)) { dailyBackup(); writeJson(path.join(CHATS_DIR, c.id + '.json'), c) } }
 function convSummary(c) {
   const last = c.messages.at(-1)
-  return { id: c.id, title: c.title, updated: c.updated, count: c.messages.length, preview: last ? String(last.content).replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ').slice(0, 120) : '' }
+  return { id: c.id, title: c.title, updated: c.updated, count: c.messages.length, preview: last ? L.previewText(last.content) : '' }
 }
 function latestConv() { return [...convs.values()].filter((c) => c.messages.length).sort((a, b) => b.updated - a.updated)[0] }
 let conv = null // the open conversation, set at start
@@ -566,7 +580,7 @@ let chatAbort = null
 async function nameConv(c) {
   if (c.titled) return
   c.titled = true
-  c.title = firstWords(c.messages.find((m) => m.role === 'user')?.content)
+  const own = c.title = firstWords(c.messages.find((m) => m.role === 'user')?.content)
   try {
     const talk = c.messages.slice(0, 4).map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.content).slice(0, 600)}`).join('\n')
     const t = await complete([
@@ -574,7 +588,7 @@ async function nameConv(c) {
       { role: 'user', content: talk },
     ], { maxTokens: 24, temperature: 0.3, background: true, timeoutMs: 60000 })
     const clean = t.replace(/^["'*\s]+|["'*.\s]+$/g, '').split('\n')[0].slice(0, 60)
-    if (clean) c.title = clean
+    if (clean && c.title === own) c.title = clean // unless the user renamed it meanwhile
   } catch {}
   saveConv(c)
   win?.webContents.send('chats-changed')
@@ -627,7 +641,8 @@ async function reflect(force = false) {
   if (!talk.trim() || !talk.includes('User:')) return false
   reflecting = true
   try {
-    const known = profile.facts.map((f, i) => `${i + 1}. ${f.text}`).join('\n') || '(none yet)'
+    const asked = profile.facts.slice() // the numbers in the answer mean this list, also when the user edits it meanwhile
+    const known = asked.map((f, i) => `${i + 1}. ${f.text}`).join('\n') || '(none yet)'
     const out = await complete([
       { role: 'system', content: REFLECT },
       { role: 'user', content: `Facts you know:\n${known}\n\nYour persona now:\n${profile.persona || '(none yet: you are new to this user; start one from what you see, kept light)'}\n\nRecent conversation:\n${talk}` },
@@ -635,7 +650,8 @@ async function reflect(force = false) {
     const j = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1))
     const drop = new Set((j.remove || []).map(Number))
     const norm = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
-    profile.facts = profile.facts.filter((_, i) => !drop.has(i + 1))
+    const gone = new Set(asked.filter((_, i) => drop.has(i + 1)).map((f) => f.id))
+    profile.facts = profile.facts.filter((f) => !gone.has(f.id))
     for (const t of (j.add || []).map((x) => String(x).trim()).filter(Boolean)) {
       if (!profile.facts.some((f) => norm(f.text) === norm(t))) profile.facts.push({ id: crypto.randomUUID(), text: t.slice(0, 200), at: Date.now() })
     }
@@ -895,7 +911,7 @@ Each user message may begin with a [Context for this message] block written by M
       : `\n\nThe user is asking for a note, but no note in their notebook matches. Say so plainly and suggest the Notes list (☰). Do not make one up and do not save anything.`
   }
   const upcoming = notes.filter((n) => n.remind && !n.reminded).sort((a, b) => a.remind - b.remind).slice(0, 8)
-  if (upcoming.length) ctx += `\n\nThe user's upcoming reminders:\n` + upcoming.map((n) => `- ${new Date(n.remind).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}: ${n.title}`).join('\n')
+  if (upcoming.length) ctx += `\n\nThe user's upcoming reminders:\n` + upcoming.map((n) => `- ${new Date(n.remind).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}: ${n.title}${n.repeat ? ` (repeats: ${n.repeat})` : ''}`).join('\n')
   if (!showNotes && recalled.length) {
     ctx += `\n\nBackground from the user's notebook (private context for you; use it when it helps, ignore it when it does not):\n` +
       recalled.map((r) => `- [${r.ref}] "${r.title}": ${r.part}`).join('\n')
@@ -985,15 +1001,15 @@ async function complete(messages, { onToken, onThink, onUsage, signal, timeoutMs
       if (!line.startsWith('data:')) continue
       const data = line.slice(5).trim()
       if (data === '[DONE]') return text
-      try {
-        const j = JSON.parse(data)
-        usage(j)
-        if (j.timings && !side) log('llm timings', `prompt ${j.timings.prompt_n} tokens (cache ${j.timings.cache_n ?? '?'}) in ${Math.round(j.timings.prompt_ms)} ms, ${j.timings.predicted_n} out at ${Math.round(j.timings.predicted_per_second)}/s`)
-        const delta = j.choices?.[0]?.delta || {}
-        if (delta.reasoning_content) onThink?.(delta.reasoning_content)
-        const d = delta.content
-        if (d) { text += d; if (onToken(d, text) === false) return text }
-      } catch {}
+      let j; try { j = JSON.parse(data) } catch { continue }
+      // the server failed halfway: said as an error, not passed off as a short answer
+      if (j.error) throw new Error(`the model stopped: ${String(j.error.message || j.error).slice(0, 200)}`)
+      usage(j)
+      if (j.timings && !side) log('llm timings', `prompt ${j.timings.prompt_n} tokens (cache ${j.timings.cache_n ?? '?'}) in ${Math.round(j.timings.prompt_ms)} ms, ${j.timings.predicted_n} out at ${Math.round(j.timings.predicted_per_second)}/s`)
+      const delta = j.choices?.[0]?.delta || {}
+      if (delta.reasoning_content) onThink?.(delta.reasoning_content)
+      const d = delta.content
+      if (d) { text += d; if (onToken(d, text) === false) return text }
     }
   }
   return text
@@ -1013,7 +1029,8 @@ async function contextSize() {
   } catch {}
   return own || null
 }
-let sendingConvId = null // the conversation a turn is currently being written for (chat:delete leaves it alone)
+const turns = new Map() // conversation id -> turns being written for it, or waiting to be (such a conversation can't be deleted)
+let live = null // the reply being written right now { conv, text, thought }, for a window that opens its conversation halfway
 const stopped = () => Object.assign(new Error('stopped'), { name: 'AbortError' })
 // rejects as soon as the signal aborts, even if the work itself (web pages, indexing) cannot be cancelled;
 // the underlying promise keeps its handlers here, so nothing rejects unobserved afterwards
@@ -1026,19 +1043,22 @@ function abortable(promise, signal) {
   })
 }
 ipcMain.handle('chat:send', async (e, payload) => {
-  const prev = chatRun
-  chatAbort?.abort()
+  // the conversation and the stop switch are fixed now, not after the wait: another conversation may be opened meanwhile,
+  // and a message sent after this one must be able to stop it before it has begun
+  const c = conv, prev = chatRun, abort = new AbortController()
+  chatAbort?.abort(); chatAbort = abort
   let finish; chatRun = new Promise((r) => { finish = r })
-  chatBusy++
-  const myConvId = conv?.id || null; sendingConvId = myConvId
+  chatBusy++; turns.set(c.id, (turns.get(c.id) || 0) + 1)
   try {
     await prev // the previous turn stores its stopped/failed reply first, so messages stay in order
-    return await sendChat(e, payload)
-  } finally { if (sendingConvId === myConvId) sendingConvId = null; chatEnd(); finish() }
+    return await sendChat(e, payload, c, abort)
+  } finally {
+    const left = turns.get(c.id) - 1; if (left) turns.set(c.id, left); else turns.delete(c.id)
+    live = null; chatEnd(); finish()
+  }
 })
-async function sendChat(e, payload) {
+async function sendChat(e, payload, c, abort) {
   const { text: rawText, attachments: sent = [], web: forceWeb = false, editAt, regenAt } = typeof payload === 'string' ? { text: payload } : payload || {}
-  const c = conv // the reply belongs here even if another conversation is opened meanwhile
   // editAt: a message of the user's, sent again as edited, on a new branch from there (its files stay with it).
   // regenAt: a reply written again, on a new branch from that reply, for the same message.
   const editI = editAt ? c.messages.findIndex((m) => m.at === editAt && m.role === 'user') : -1
@@ -1049,8 +1069,7 @@ async function sendChat(e, payload) {
   const userText = again ? String(again.content || '') : String(rawText || '').trim()
   if (!userText && !attachments.length) return null
   clearTimeout(reflectT)
-  const abort = chatAbort = new AbortController()
-  const live = () => { if (abort.signal.aborted) throw stopped() }
+  const alive = () => { if (abort.signal.aborted) throw stopped() }
   const t0 = Date.now(), times = {}
   // events carry the conversation id, so the window ignores them once it shows a different one
   const send = (ch, v) => { if (!e.sender.isDestroyed()) e.sender.send(ch, { ...v, conv: c.id }) }
@@ -1066,6 +1085,7 @@ async function sendChat(e, payload) {
   const forkCount = (f) => (f ? { n: f.tails.length, k: f.at } : null)
   if (c.messages.length === 1 && !userFork) { c.title = firstWords(userText || attachments[0].name); win?.webContents.send('chats-changed') }
   // the reply box (and Stop) shows at once, before the intent and recall steps
+  const now = live = { conv: c.id, text: '', thought: '', replyFork: replyFork ? { n: replyFork.tails.length, k: replyFork.at } : null }
   send('chat:start', { cut, userAt: user.at, userFork: forkCount(userFork), replyFork: forkCount(replyFork) })
   let partial = '', thought = '', thoughtStart = 0, recalledIds = [], chatIds = [], used = null
   try {
@@ -1074,7 +1094,7 @@ async function sendChat(e, payload) {
     const qvP = userText && servers.memory?.state === 'ready' ? embed([userText], 'query').then((v) => v[0]).catch(() => null) : Promise.resolve(null)
     const [intent, qv] = await Promise.all([readIntent(userText, history.findLast((m) => m.role === 'assistant')?.content, abort.signal), qvP])
     times.intent = Date.now() - t0
-    live()
+    alive()
     log('intent', intent.by, intent.intent, intent.topic, intent.past ? 'past' : '')
     // notes are kept only when the message wants that, never on the model's own idea
     const mayStore = intent.intent === 'save' || intent.intent === 'remind'
@@ -1087,7 +1107,7 @@ async function sendChat(e, payload) {
       userText && !showNotes && !mayStore ? searchChats(userText, c.id, wide, qv) : [], // saving needs no old talks
     ]), abort.signal)
     times.recall = Date.now() - t0
-    live()
+    alive()
     const recalled = found.map((r, i) => ({ ...r, ref: 'n' + (i + 1) }))
     const past = pastPrompt(pastChats, c.id, wide && !showNotes)
     recalledIds = recalled.map(({ id, title }) => ({ id, title }))
@@ -1099,9 +1119,10 @@ async function sendChat(e, payload) {
       send('chat:status', { text: `Searching the web: ${query}` })
       try { web = { query, results: await abortable(websearch().research(query), abort.signal) } } catch (err) { if (abort.signal.aborted) throw stopped(); web = { query, results: [] }; send('chat:status', { text: `Web search failed: ${err.message}` }) }
       send('chat:status', { text: '' })
-      live()
+      alive()
     }
     if (forceWeb && searchOn) await doSearch(userText.slice(0, 200) || 'image search')
+    const mayAsk = settings.webSearch === 'auto' // off, or only with the button: then the model can't start a search either
     let reply = ''
     for (let round = 0; round < 2; round++) {
       const messages = buildMessages(c, history, user, recalled, { web, showNotes, past, intent: intent.intent, think: settings.thinking, allowSearch: !showNotes && searchOn && settings.webSearch === 'auto' && !web })
@@ -1111,16 +1132,16 @@ async function sendChat(e, payload) {
         signal: abort.signal, side: false,
         onUsage: (u) => { used = u },
         think: settings.thinking,
-        onThink: (t) => { if (!thoughtStart) thoughtStart = Date.now(); thought += t; send('chat:think', { t }) },
+        onThink: (t) => { if (!thoughtStart) thoughtStart = Date.now(); thought += t; now.thought = thought; send('chat:think', { text: thought }) },
         onToken: (_t, all) => {
           if (!times.first) times.first = Date.now() - t0
           const lead = all.trimStart()
-          if (!web && '<search>'.startsWith(lead.slice(0, 8)) && lead.length < 8) return
-          if (!web && lead.startsWith('<search>')) { const m = lead.match(/^<search>([\s\S]*?)<\/search>/); if (m) { asked = m[1].trim(); return false } return }
-          send('chat:token', { t: all.slice(shown) }); shown = all.length; partial = all
+          if (mayAsk && !web && '<search>'.startsWith(lead.slice(0, 8)) && lead.length < 8) return
+          if (mayAsk && !web && lead.startsWith('<search>')) { const m = lead.match(/^<search>([\s\S]*?)<\/search>/); if (m) { asked = m[1].trim(); return false } return }
+          shown = all.length; partial = now.text = all; send('chat:token', { text: all }) // all of it each time: a window that joins halfway misses nothing
         },
       })
-      if (!asked) { if (reply.length > shown) send('chat:token', { t: reply.slice(shown) }); break }
+      if (!asked) { if (reply.length > shown) send('chat:token', { text: reply }); break }
       await doSearch(asked)
     }
     // note blocks only count when this turn may save (never when the user just asked to see a note), and only the first:
@@ -1235,19 +1256,19 @@ ipcMain.handle('chat:stop', () => { chatAbort?.abort(); return true })
 // show another branch: `at` names the message where the branches part, k the branch
 ipcMain.handle('chat:branch', (_e, convId, at, k) => {
   const c = convs.get(convId)
-  if (c && !(chatBusy && c === conv)) {
+  if (c && !(turns.has(c.id))) {
     const i = c.messages.findIndex((m) => m.at === at && m.fork)
     if (i >= 0 && L.switchFork(c.messages, i, k)) { c.windowFrom = 0; delete c.context; c.rev = (c.rev || 0) + 1; saveConv(c) }
   }
-  const v = c || conv
-  return { id: v.id, title: v.title, messages: v.messages, context: v.context }
+  return convView(c || conv)
 })
-ipcMain.handle('chat:history', () => ({ id: conv.id, title: conv.title, messages: conv.messages, context: conv.context }))
+const convView = (c) => ({ id: c.id, title: c.title, messages: c.messages, context: c.context, live: live?.conv === c.id ? live : null })
+ipcMain.handle('chat:history', () => convView(conv))
 ipcMain.handle('chat:new', () => {
   if (!conv.messages.length) return conv.id // already on an empty one
   conv = newConv(); return conv.id
 })
-ipcMain.handle('chat:open', (_e, id) => { const c = convs.get(id); if (c) conv = c; return { id: conv.id, title: conv.title, messages: conv.messages, context: conv.context } })
+ipcMain.handle('chat:open', (_e, id) => { const c = convs.get(id); if (c) conv = c; return convView(conv) })
 ipcMain.handle('chat:list', (_e, q) => {
   q = String(q || '').trim().toLowerCase()
   return [...convs.values()]
@@ -1256,7 +1277,7 @@ ipcMain.handle('chat:list', (_e, q) => {
 })
 ipcMain.handle('chat:rename', (_e, id, title) => { const c = convs.get(id); if (!c || !String(title).trim()) return false; c.title = String(title).trim().slice(0, 80); c.titled = true; saveConv(c); return true })
 ipcMain.handle('chat:delete', (_e, id) => {
-  if (id === sendingConvId) return conv?.id || id // a reply is still being written into it; deleting now would only resurrect it on save
+  if (turns.has(id)) return null // a reply is still being written into it; deleting now would only resurrect it on save
   const gone = convs.get(id)
   convs.delete(id)
   // its attached files and pictures go with it
@@ -1264,6 +1285,13 @@ ipcMain.handle('chat:delete', (_e, id) => {
   try { fs.unlinkSync(path.join(CHATS_DIR, id + '.json')) } catch {}
   if (conv?.id === id) conv = latestConv() || newConv()
   return conv.id
+})
+
+ipcMain.handle('chat:export', async (_e, id) => {
+  const c = convs.get(id); if (!c?.messages.length) return false
+  const r = await dialog.showSaveDialog(win, { title: 'Export conversation', defaultPath: L.fileName(c.title, 'conversation') + '.md', filters: [{ name: 'Markdown', extensions: ['md'] }] })
+  if (r.canceled || !r.filePath) return false
+  fs.writeFileSync(r.filePath, L.chatToMarkdown(c)); return true
 })
 
 // ---------- ears ----------
@@ -1290,13 +1318,12 @@ async function transcribe(wav) {
   if (!r.ok) throw new Error(`whisper answered ${r.status}`)
   const j = await r.json()
   const text = String(j.text || '').replace(/\[BLANK_AUDIO\]/g, '').replace(/\s+/g, ' ').trim()
-  // Whisper sometimes repeats the hint list back on silence
-  if (prompt && text && prompt.toLowerCase().includes(text.toLowerCase().replace(/[.,!?]+$/, ''))) return ''
+  if (L.isHintEcho(prompt, text)) return ''
   return SILENCE_JUNK.test(text) ? '' : text
 }
 ipcMain.handle('ears:transcribe', (_e, wav) => transcribe(wav))
-// the mic was pressed: a resting Whisper starts now, while the user is still talking
-ipcMain.handle('ears:wake', () => { lastEarsUse = Date.now(); if (servers.ears?.state === 'sleeping') startEars(); return servers.ears?.state || 'off' })
+// the mic was pressed: a resting Whisper (or one that stopped) starts now, while the user is still talking
+ipcMain.handle('ears:wake', () => { lastEarsUse = Date.now(); if (!servers.ears?.proc && !startingNow.ears && (servers.ears?.state === 'sleeping' || (servers.ears?.state === 'error' && tryAutoRestart('ears')))) { startEars(); return 'starting' } return servers.ears?.state || 'off' })
 ipcMain.handle('ears:dictating', (_e, on) => { dict = !!on; lastEarsUse = Date.now() })
 
 // ---------- speech detector (Silero VAD) ----------
@@ -1347,6 +1374,7 @@ function typeText(text) {
       if (!typer) {
         typer = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', '-'], { windowsHide: true })
         typer.on('exit', () => { typer = null })
+        typer.on('error', (e) => { log('typing could not start', e.message); typer = null })
         typer.stdin.on('error', () => {})
         typer.stdin.write('Add-Type -AssemblyName System.Windows.Forms\n')
       }
@@ -1474,7 +1502,11 @@ ipcMain.handle('notes:update', (_e, n) => {
   if ('title' in n) next.title = String(n.title || '').trim() || 'Untitled note'
   if ('text' in n) next.text = String(n.text || '')
   if ('pinned' in n) next.pinned = !!n.pinned
-  if ('remind' in n) { next.remind = Number(n.remind) || null; next.reminded = false }
+  // a repeating one is counted from the time it was first set for (repeatFrom); snooze: only this once later
+  if ('remind' in n) {
+    next.remind = Number(n.remind) || null; next.reminded = false
+    if (!n.snooze) { next.repeat = next.remind && L.REPEATS.includes(n.repeat) ? n.repeat : null; next.repeatFrom = next.repeat ? next.remind : null }
+  }
   if (edited) next.updated = Date.now()
   notes[i] = next; saveNotes()
   if (edited) indexNotes()
@@ -1523,10 +1555,13 @@ ipcMain.handle('notes:ai', async (_e, id, action) => {
     const have = new Set(n.text.split('\n').filter((l) => /^\s*[-*] \[[ xX]\]/.test(l)).map(key))
     out = out.split('\n').filter((l) => /^\s*[-*] \[ \]\s*\S/.test(l) && !have.has(key(l))).join('\n')
   }
-  if (!out || /^NONE\b/i.test(out)) return { note: n, added: false, message: action === 'todos' ? 'No new tasks found in this note.' : 'Nothing to add.' }
-  n.text = action === 'summary' ? `Summary:\n${out}\n\n${n.text.trim()}` : `${n.text.trim()}\n\nTo do:\n${out}`
-  n.updated = Date.now(); saveNotes(); indexNotes(); win?.webContents.send('notes-changed')
-  return { note: n, added: true }
+  // the note as it is now: it may have been edited, pinned or deleted while the model was reading
+  const cur = notes.find((x) => x.id === id)
+  if (!cur) return { note: null, added: false, message: 'The note was deleted meanwhile.' }
+  if (!out || /^NONE\b/i.test(out)) return { note: cur, added: false, message: action === 'todos' ? 'No new tasks found in this note.' : 'Nothing to add.' }
+  cur.text = action === 'summary' ? `Summary:\n${out}\n\n${cur.text.trim()}` : `${cur.text.trim()}\n\nTo do:\n${out}`
+  cur.updated = Date.now(); saveNotes(); indexNotes(); win?.webContents.send('notes-changed')
+  return { note: cur, added: true }
 })
 
 ipcMain.handle('notes:import', async () => {
@@ -1552,7 +1587,8 @@ function checkReminders() {
   const due = notes.filter((n) => n.remind && !n.reminded && n.remind <= Date.now())
   if (!due.length) return
   for (const n of due) {
-    n.reminded = true
+    const again = L.nextRepeat(n.repeatFrom, n.repeat)
+    if (again) n.remind = again; else n.reminded = true
     win?.webContents.send('note:due', { id: n.id, title: n.title })
     if (!Notification.isSupported()) continue
     const t = new Notification({ title: '⏰ ' + n.title, body: n.text.replace(/\s+/g, ' ').slice(0, 140), icon: path.join(__dirname, 'renderer', 'icon.png') })
@@ -1568,8 +1604,7 @@ ipcMain.handle('notes:export', async () => {
   const r = await dialog.showOpenDialog(win, { title: 'Export notes to folder', properties: ['openDirectory', 'createDirectory'] })
   if (r.canceled || !r.filePaths[0]) return 0
   for (const n of notes) {
-    const name = (n.title || 'note').replace(/[<>:"/\\|?*\x00-\x1f]/g, '').slice(0, 60).trim() || 'note'
-    fs.writeFileSync(path.join(r.filePaths[0], `${name} (${n.id.slice(0, 4)}).md`), `# ${n.title}\n\n${n.text}\n`)
+    fs.writeFileSync(path.join(r.filePaths[0], `${L.fileName(n.title)} (${n.id.slice(0, 4)}).md`), `# ${n.title}\n\n${n.text}\n`)
   }
   shell.openPath(r.filePaths[0])
   return notes.length
@@ -1593,7 +1628,7 @@ function foundModels() {
   walk(path.join(HOME, '.lmstudio', 'models'), /^(?!mmproj|mtp-).*\.gguf$/i, list.llm, 3)
   return list
 }
-ipcMain.handle('settings:get', () => ({ settings, defaults: DEFAULTS, found: foundModels(), dataDir: DATA }))
+ipcMain.handle('settings:get', () => ({ settings, defaults: DEFAULTS, found: foundModels(), dataDir: DATA, hotkeysTaken }))
 // Only known settings, with the right shape, may be saved through IPC: the renderer is trusted, but a bad or
 // stray value here would otherwise be persisted and handed to the servers Murmur spawns.
 function cleanSettingsUpdate(next) {
@@ -1697,18 +1732,19 @@ async function download(key) {
     if (r.status === 200) have = 0 // the server ignored the range: start over
     const total = have + Number(r.headers.get('content-length') || 0)
     if (r.status !== 416) {
-      const out = fs.createWriteStream(part, { flags: have ? 'a' : 'w' })
       let got = have, lastTell = 0
-      try {
-        for await (const chunk of r.body) {
-          if (!out.write(chunk)) await new Promise((res) => out.once('drain', res))
+      // pipeline: a write that fails (disk full) ends the download with that error, instead of crashing or hanging
+      await pipeline(r.body, async function* (chunks) {
+        for await (const chunk of chunks) {
           got += chunk.length
           if (Date.now() - lastTell > 300) { lastTell = Date.now(); tell({ got, total }) }
+          yield chunk
         }
-      } finally { await new Promise((res) => out.end(res)) }
+      }, fs.createWriteStream(part, { flags: have ? 'a' : 'w' }))
     }
     // the file must be whole and exactly the one Hugging Face lists (its SHA-256), or it is not used
     const size = fs.statSync(part).size
+    if (!want.size && total && r.status !== 416 && size < total) throw new Error('the download stopped early: click Download to go on')
     if (want.size && size < want.size) throw new Error(`the download stopped early (${Math.round(size / 1e6)} of ${Math.round(want.size / 1e6)} MB): click Download to go on`)
     if (want.size && size > want.size) { fs.unlinkSync(part); throw new Error('the download was damaged: click Download to fetch it again') }
     if (want.sha) {
@@ -1722,7 +1758,7 @@ async function download(key) {
     if (key.startsWith('llm')) startLlm()
     if (key === 'whisperModel') startEars()
   } catch (err) {
-    tell({ error: err.name === 'AbortError' ? 'paused' : err.message })
+    tell({ error: err.name === 'AbortError' ? 'paused' : err.code === 'ENOSPC' ? 'the disk is full: free some space, then click Download to go on' : err.message })
   } finally { downloading.delete(key) }
 }
 ipcMain.handle('setup:status', () => setupStatus())
@@ -1767,9 +1803,10 @@ function applyLogin() {
   trayMenu()
 }
 
+let hotkeysTaken = [] // the ones Windows did not give us (another app has them, or they can't be read), shown in Settings
 function registerHotkeys() {
-  globalShortcut.unregisterAll()
-  const reg = (acc, fn) => { if (!acc) return; try { if (!globalShortcut.register(acc, fn)) log('hotkey taken', acc) } catch (e) { log('bad hotkey', acc, e.message) } }
+  globalShortcut.unregisterAll(); hotkeysTaken = []
+  const reg = (acc, fn) => { if (!acc) return; let ok = false; try { ok = globalShortcut.register(acc, fn) } catch (e) { log('bad hotkey', acc, e.message) } if (!ok) { log('hotkey taken', acc); hotkeysTaken.push(acc) } }
   reg(settings.hotkeyShow, () => { if (!win) return; if (win.isVisible() && win.isFocused()) win.hide(); else showWin() })
   reg(settings.hotkeyDictate, () => { if (!win) return; showWin(); win.webContents.send('hotkey:dictate') })
   reg(settings.hotkeyScreen, () => captureScreen())
@@ -1794,8 +1831,8 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
   })
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'))
-  // the microphone is the only permission the page gets
-  win.webContents.session.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'media'))
+  // the page may use the microphone and put text on the clipboard (the Copy buttons), nothing else
+  win.webContents.session.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'media' || perm === 'clipboard-sanitized-write'))
   // the window never leaves Murmur: a link in a reply opens in the browser instead
   win.webContents.on('will-navigate', (e, url) => { e.preventDefault(); if (/^(https?:|mailto:)/i.test(url)) shell.openExternal(url) })
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^(https?:|mailto:)/i.test(url)) shell.openExternal(url); return { action: 'deny' } })
@@ -1851,16 +1888,15 @@ function setupUpdater() {
 }
 ipcMain.handle('update:install', () => { if (!updater) return false; quitting = true; updater.quitAndInstall(true, true); return true })
 
-// one Murmur at a time: a second start just brings the open window forward
-if (!app.requestSingleInstanceLock()) app.quit()
 app.on('second-instance', () => showWin())
 
 // a server Murmur did not start itself (it was already running) can go away later: start our own then
 setInterval(async () => {
   for (const [name, url, start] of [['llm', `http://127.0.0.1:${settings.llmPort}/health`, startLlm], ['ears', `http://127.0.0.1:${settings.whisperPort}/`, startEars]]) {
     if (name === 'llm' && settings.llmMode === 'external') continue
+    if (servers[name]?.state !== 'ready' || servers[name].proc) continue
     const alive = name === 'ears' ? await looksLikeWhisper(Number(settings.whisperPort)) : await ping(url, 3000)
-    if (servers[name]?.state === 'ready' && !servers[name].proc && !alive) { log(`${name} went away, starting it`); start() }
+    if (servers[name].state === 'ready' && !servers[name].proc && !alive) { log(`${name} went away, starting it`); start() }
   }
 }, 15000)
 
@@ -1873,6 +1909,7 @@ app.whenReady().then(() => {
   dailyBackup()
   conv = latestConv() || newConv()
   setTimeout(sweepAttachments, 30000)
+  if (app.isPackaged) Menu.setApplicationMenu(null) // Electron's own menu is not shown, but its keys work: Ctrl+R would reload the window in the middle of a dictation
   createWindow()
   createTray()
   applyLogin()

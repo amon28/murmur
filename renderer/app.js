@@ -5,8 +5,8 @@ const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls)
 
 let settings = {}
 let status = {}
+const errText = (e) => String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
-// ---------- light markdown (escaped first, so model text can never inject HTML) ----------
 // ---------- formatting ----------
 // Replies are Markdown (tables, lists, links, code with colours), with ```mermaid diagrams. Whatever the model writes is
 // cleaned by DOMPurify before it is shown: no scripts, no styles or ids that could reach the app, links open in the browser.
@@ -115,11 +115,38 @@ const chatBox = $('#chat')
 chatBox.addEventListener('click', onRichClick)
 let streaming = null
 
-function scrollDown() { chatBox.scrollTop = chatBox.scrollHeight }
+// The chat follows what is being written only while its end is in view: scroll up to read, and it stays put.
+let following = true
+const atEnd = () => chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight < 60
+function scrollDown(force) {
+  if (force) following = true
+  if (following) chatBox.scrollTo({ top: chatBox.scrollHeight, behavior: 'instant' })
+  $('#toEnd').hidden = following || atEnd()
+}
+// only the user scrolling up lets go of the end; text growing under it does not
+let lastTop = 0
+chatBox.addEventListener('scroll', () => {
+  const up = chatBox.scrollTop < lastTop - 1; lastTop = chatBox.scrollTop
+  if (atEnd()) following = true; else if (up) following = false
+  $('#toEnd').hidden = following || atEnd()
+})
+$('#toEnd').onclick = () => scrollDown(true)
+new ResizeObserver(() => scrollDown()).observe(chatBox) // the dictation panel or a taller message box takes room from it
 function showEmpty() {
   if (chatBox.children.length) return
   const e = el('div', 'empty')
-  e.append(el('b', '', 'Hi! Talk or type.'), el('span', '', 'The mic sends what you say as a message. The note button keeps listening and turns what you say into a note. Your notes are remembered and brought up when they matter.'))
+  e.append(el('b', '', 'Hi! Talk or type.'), el('span', '', 'Your notes are remembered and brought up when they matter.'))
+  const go = el('div', 'starters')
+  for (const [icon, label, hint, run] of [
+    ['mic', 'Talk', 'Say something; it is sent when you pause', () => $('#talk').click()],
+    ['note', 'Dictate a note', 'Keeps listening and turns what you say into a note', () => $('#dictate').click()],
+    ['screen', 'Ask about the screen', 'Drag a box around anything on screen', () => $('#shot').click()],
+    ['slash', 'See the commands', 'Type / in the message box', () => { input.value = '/'; input.focus(); input.dispatchEvent(new Event('input')) }],
+  ]) {
+    const b = el('button', 'starter'); b.type = 'button'; b.innerHTML = `<svg viewBox="0 0 24 24">${ICONS[icon]}</svg>`
+    const t = el('span'); t.append(el('b', '', label), el('small', '', hint)); b.append(t); b.onclick = run; go.append(b)
+  }
+  e.append(go)
   chatBox.append(e)
 }
 function addMsg(role, text, extra = {}) {
@@ -138,7 +165,8 @@ function addMsg(role, text, extra = {}) {
   if (role === 'assistant' && text) footFor(m).append(actionsFor(m, () => body.innerText, extra.at))
   if (role === 'user') footFor(m).append(userActions(m))
   if (role !== 'system') setTime(m)
-  chatBox.append(m); scrollDown()
+  chatBox.append(m); scrollDown(role === 'user')
+  requestAnimationFrame(() => scrollDown()) // what the caller still adds to it (buttons, chips)
   return m
 }
 // the model's thinking, folded away above its answer
@@ -197,6 +225,11 @@ const ICONS = {
   note: '<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/>',
   up: '<path d="M7 11v9H4v-9zM7 11l4-7c1.5 0 2.5 1 2.2 2.6L12.6 10H19a2 2 0 0 1 2 2.3l-1.2 6A2 2 0 0 1 17.8 20H7"/>',
   down: '<path d="M7 13V4H4v9zM7 13l4 7c1.5 0 2.5-1 2.2-2.6L12.6 14H19a2 2 0 0 0 2-2.3l-1.2-6A2 2 0 0 0 17.8 4H7"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+  screen: '<path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3"/><rect x="8" y="9" width="8" height="6" rx="1"/>',
+  slash: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M14 8l-4 8"/>',
+  trash: '<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>',
+  save: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
   prev: '<path d="M15 6l-6 6 6 6"/>', next: '<path d="M9 6l6 6-6 6"/>',
 }
 function iconBtn(name, title, onclick) {
@@ -280,7 +313,8 @@ function timeText(at) {
 function setTime(m) {
   const f = footFor(m)
   let t = f.querySelector('.time')
-  if (!t) { t = el('span', 'time'); f.append(t) }
+  if (!t) t = el('span', 'time')
+  f.append(t) // always last, whatever was added to the row before
   const at = Number(m.dataset.at) || Date.now()
   t.textContent = timeText(at); t.title = new Date(at).toLocaleString()
 }
@@ -320,7 +354,7 @@ function regenButton(m) {
   return iconBtn('regen', 'Regenerate: write this reply again (the old one stays, switch with ‹ ›)', () => {
     if (busyNow() || !m.dataset.at) return
     const at = Number(m.dataset.at); dropFrom(m)
-    M.chat.send({ regenAt: at }).then((r) => { if (r === null) loadHistory() })
+    M.chat.send({ regenAt: at }).then((r) => { if (r === null) loadHistory() }, () => loadHistory())
   })
 }
 function userActions(m) {
@@ -345,33 +379,49 @@ function editMsg(m) {
     const at = Number(m.dataset.at), atts = m._atts
     dropFrom(m)
     addMsg('user', text, { attachments: atts })
-    M.chat.send({ text, editAt: at }).then((r) => { if (r === null) loadHistory() })
+    M.chat.send({ text, editAt: at }).then((r) => { if (r === null) loadHistory() }, () => loadHistory())
   }
   cancel.onclick = close; go.onclick = send
   ta.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } else if (e.key === 'Escape') close() }
   ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length)
 }
 
-let convId = null
-function showConv(c) {
-  convId = c.id
+let convId = null, shownCount = 80 // how many of the newest messages are on screen
+function showConv(c, count = 80) {
+  if (c.id !== convId) closeFind()
+  stopSpeaking() // its Stop button is about to leave the screen
+  convId = c.id; shownCount = count
   streaming = null; setSendMode(false)
-  chatBox.innerHTML = ''
-  for (const m of c.messages.slice(-80)) {
+  chatBox.innerHTML = ''; lastTop = 0
+  const earlier = c.messages.length - count
+  if (earlier > 0) {
+    const b = el('button', 'ghost small earlier', `Show ${Math.min(200, earlier)} earlier messages (${earlier} not shown)`)
+    b.onclick = () => showEarlier(count + 200)
+    chatBox.append(b)
+  }
+  for (const m of c.messages.slice(-count)) {
     // a turn that was stopped before any words, or failed, is kept in the file but shown as such
     if (m.role === 'assistant' && !m.content && (m.error || m.fork)) {
       const x = addMsg('assistant', '', m)
       if (m.error) { x.classList.add('error'); x.querySelector('.body').textContent = '⚠ ' + m.error } else x.querySelector('.body').textContent = '(stopped)'
-      footFor(x).append(regenOnly(x)); continue
+      footFor(x).append(regenOnly(x)); setTime(x); continue
     }
     if (m.role === 'assistant' && !m.content) continue
     const x = addMsg(m.role, m.content, m)
     if (m.stopped) beforeFoot(x, el('div', 'muted small-text', 'stopped'))
   }
   $('#convTitle').textContent = c.messages.length ? c.title : ''
+  // its reply is still being written: go on with it where it is
+  if (c.live) { startReply(c.live.replyFork); if (c.live.thought) showThought(c.live.thought); if (c.live.text) { streaming.text = c.live.text; paintReply() } }
   showEmpty()
   showContext(c.context)
-  chatBox.scrollTop = chatBox.scrollHeight
+  scrollDown(true)
+}
+async function showEarlier(count) {
+  const fromEnd = chatBox.scrollHeight - chatBox.scrollTop
+  showConv(await M.chat.history(), count)
+  following = false
+  chatBox.scrollTo({ top: chatBox.scrollHeight - fromEnd, behavior: 'instant' }) // the same message stays where it was
 }
 
 // How full this conversation's context is (from the last reply), in the title bar; and a line in the chat above
@@ -403,8 +453,8 @@ function showContext(ctx) {
     `Last reply: the model read ${ctx.read.toLocaleString()} (instructions, this chat, notes, files) and wrote ${(ctx.wrote || 0).toLocaleString()}.\n` +
     (hidden.length ? `${hidden.length} older message${hidden.length > 1 ? 's are' : ' is'} no longer seen (above the line in the chat). Murmur keeps room for the reply and trims in steps, so this happens before 100%.` : 'When it fills up, the oldest messages are left out, never the newest.')
 }
-async function loadHistory() { showConv(await M.chat.history()) }
-async function openConv(id) { showConv(await M.chat.open(id)) }
+async function loadHistory() { const c = await M.chat.history(); showConv(c, c.id === convId ? shownCount : 80) }
+async function openConv(id, find = '') { showConv(await M.chat.open(id)); if (find) openFind(find) }
 M.chat.onListChanged(async () => {
   const h = await M.chat.history()
   if (h.id === convId) $('#convTitle').textContent = h.messages.length ? h.title : ''
@@ -417,11 +467,14 @@ async function sendChat(text) {
   const attachments = pending.filter((p) => p.ready).map((p) => p.ready)
   if (!text && !attachments.length) return
   if (streaming) await M.chat.stop()
-  if (status.llm?.state !== 'ready') addMsg('system', status.llm?.state === 'starting' ? 'The model is still loading — your message will be answered once it is up.' : 'The chat model is not running. Check Settings.')
+  const st = status.llm?.state
+  // a resting model wakes by itself, and one that stopped is started again: nothing to say about those here
+  if (st === 'starting') addMsg('system', 'The model is still loading. Your message will be answered once it is up.')
+  else if (st === 'missing') addMsg('system', 'The chat model is not downloaded yet: open Settings › Downloads.')
   addMsg('user', text, { attachments })
   const web = webOn
   pending = []; renderTray(); setWeb(false)
-  M.chat.send({ text, attachments, web })
+  M.chat.send({ text, attachments, web }).catch((e) => addMsg('system', 'Not sent: ' + errText(e)))
 }
 M.chat.onStart(({ cut, conv, userAt, userFork, replyFork }) => {
   if (conv !== convId) return
@@ -430,12 +483,31 @@ M.chat.onStart(({ cut, conv, userAt, userFork, replyFork }) => {
   if (mine && userAt) setTime(mine)
   // files too long to read whole: say how much the model reads
   for (const f of cut || []) addMsg('system', `📄 ${f.name} is long: Murmur reads the first ${f.kept.toLocaleString()} of ${f.total.toLocaleString()} characters.`)
-  const m = addMsg('assistant', '')
-  if (replyFork) setBranch(m, replyFork)
-  const body = m.querySelector('.body'); body.classList.add('typing')
-  streaming = { m, body, text: '', recalled: [], chats: [] }
-  setSendMode(true)
+  if (!streaming) startReply(replyFork)
 })
+function startReply(fork) {
+  const m = addMsg('assistant', '')
+  if (fork) setBranch(m, fork)
+  const body = m.querySelector('.body'); body.classList.add('typing')
+  streaming = { m, body, text: '', recalled: [], chats: [], frame: 0 }
+  setSendMode(true)
+}
+// draws what has arrived, at most once per frame however fast the words come
+function paintReply() {
+  const s = streaming
+  if (!s || s.frame) return
+  s.frame = requestAnimationFrame(() => {
+    s.frame = 0
+    if (streaming !== s) return
+    s.body.innerHTML = md(s.text.replace(/<note[\s\S]*$/i, '')) // hide a note block while it is being written
+    scrollDown()
+  })
+}
+function showThought(text) {
+  if (!streaming.thought) { streaming.thought = thoughtBox('', 0); streaming.body.parentNode.insertBefore(streaming.thought, streaming.body) }
+  const box = streaming.thought.querySelector('.thought-text'); box.textContent = text
+  if (streaming.thought.open) box.scrollTop = box.scrollHeight
+}
 M.chat.onRecall(({ recalled, chats, conv }) => { if (streaming && conv === convId) Object.assign(streaming, { recalled, chats }) })
 M.chat.onNotice(({ text }) => addMsg('system', text))
 M.chat.onStatus(({ text, conv }) => {
@@ -445,22 +517,13 @@ M.chat.onStatus(({ text, conv }) => {
   if (!line) { line = el('div', 'status-line'); chatBox.insertBefore(line, streaming?.m || null) }
   line.textContent = text; scrollDown()
 })
-M.chat.onToken(({ t, conv }) => {
-  if (!streaming || conv !== convId) return
-  streaming.text += t
-  streaming.body.innerHTML = md(streaming.text.replace(/<note[\s\S]*$/i, '')) // hide a note block while it is being written
-  scrollDown()
-})
-M.chat.onThink(({ t, conv }) => {
-  if (!streaming || conv !== convId) return
-  if (!streaming.thought) { streaming.thought = thoughtBox('', 0); streaming.body.parentNode.insertBefore(streaming.thought, streaming.body) }
-  const box = streaming.thought.querySelector('.thought-text'); box.textContent += t
-  if (streaming.thought.open) box.scrollTop = box.scrollHeight
-  scrollDown()
-})
+M.chat.onToken(({ text, conv }) => { if (streaming && conv === convId) { streaming.text = text; paintReply() } })
+M.chat.onThink(({ text, conv }) => { if (streaming && conv === convId) { showThought(text); scrollDown() } })
 M.chat.onDone(({ at, thoughtMs, text, saved, sources, error, conv, context, ...rest }) => {
-  if (!streaming || conv !== convId) return
+  if (conv !== convId) return
+  if (!streaming) return loadHistory()
   const { m, body, thought } = streaming
+  if (streaming.text) body.innerHTML = md(streaming.text.replace(/<note[\s\S]*$/i, '')) // the last words may still wait for their frame
   const recalled = rest.recalled || streaming.recalled, chats = rest.chats || streaming.chats
   if (thought) thought.querySelector('summary').textContent = `💭 Thought for ${Math.max(1, Math.round((thoughtMs || 0) / 1000))} s`
   streaming = null
@@ -471,21 +534,21 @@ M.chat.onDone(({ at, thoughtMs, text, saved, sources, error, conv, context, ...r
     // stopped with nothing written: gone, unless it is a branch (its arrows stay, so the other versions can be reached)
     if (error === 'stopped') { if (!body.textContent && !m.querySelector('.branch')) { m.remove(); return } if (body.textContent) { body.innerHTML = md(text || body.innerText); beforeFoot(m, el('div', 'muted small-text', 'stopped')) } else body.textContent = '(stopped)' }
     else { m.classList.add('error'); body.textContent = '⚠ ' + error }
-    if (at) { m.dataset.at = at; setTime(m) }
-    footFor(m).append(regenOnly(m))
+    if (at) m.dataset.at = at
+    footFor(m).append(regenOnly(m)); setTime(m)
     return
   }
   body.innerHTML = md(text || '(no answer)'); drawDiagrams(body)
   if (recalled?.length || saved?.length || sources?.length || chats?.length) beforeFoot(m, chipsFor({ recalled, saved, sources, chats, at }))
   m._raw = text
-  if (at) { m.dataset.at = at; setTime(m) }
-  footFor(m).append(actionsFor(m, () => body.innerText, at))
+  if (at) m.dataset.at = at
+  footFor(m).append(actionsFor(m, () => body.innerText, at)); setTime(m)
   if (context) showContext(context)
   scrollDown()
   if (saved?.length && drawerOpen) renderNotes()
 })
 
-const input = $('#input')
+const input = $('#input'), PLACEHOLDER = input.placeholder
 function autosize() { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 140) + 'px' }
 input.addEventListener('input', autosize)
 input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit() } })
@@ -526,6 +589,8 @@ const COMMANDS = [
   { name: 'copy', hint: 'Copy the last reply', run: () => { const m = lastOf('.msg.assistant'); if (m) navigator.clipboard.writeText(m._raw || m.querySelector('.body').innerText) } },
   { name: 'read', hint: 'Read the last reply aloud', run: () => lastOf('.msg.assistant')?.querySelector('.ib[title="Read aloud"]')?.click() },
   { name: 'stop', hint: 'Stop the reply, or the reading', run: () => { stopSpeaking(); if (streaming) M.chat.stop() } },
+  { name: 'find', args: 'words', hint: 'Find words in this conversation (Ctrl+F)', run: (a) => openFind(a) },
+  { name: 'export', hint: 'Save this conversation as a Markdown file', run: async () => { if (await M.chat.exportOne(convId)) notice('Conversation exported.') } },
   { name: 'think', args: 'on | off', hint: 'Think before answering (better on hard questions, slower)', run: async (a) => {
     const on = /^(on|yes|1|true)$/i.test(a) ? true : /^(off|no|0|false)$/i.test(a) ? false : !settings.thinking
     settings = await M.settings.set({ thinking: on }); notice(`Thinking before answering: ${on ? 'on' : 'off'}.`)
@@ -536,9 +601,10 @@ const COMMANDS = [
     const sn = settings.snippets || []
     notice('**Commands**\n' + COMMANDS.map((c) => `\`/${c.name}${c.args ? ' ' + c.args : ''}\`: ${c.hint}`).join('\n') +
       (sn.length ? '\n\n**Your snippets**\n' + sn.map((x) => `\`/${x.name}\`: ${x.text.replace(/\s+/g, ' ').slice(0, 70)}`).join('\n') : '') +
-      '\n\nMake your own in Settings › Snippets.')
+      '\n\nMake your own in Settings › Snippets.\n\n**Keys**\n' + KEYS.map(([k, what]) => `\`${k}\`: ${what}`).join('\n'))
   } },
 ]
+const KEYS = [['Ctrl+N', 'new conversation'], ['Ctrl+F', 'find in this conversation'], ['Ctrl+K', 'search all conversations'], ['Ctrl+Shift+N', 'new note'], ['Ctrl+,', 'settings'], ['↑', 'in an empty box: edit your last message'], ['Esc', 'close what is open']]
 const snippets = () => (settings.snippets || []).filter((x) => x?.name && x.text)
 async function expandSnippet(sn, typed) {
   let text = sn.text
@@ -657,7 +723,7 @@ async function addFiles(files) {
       } else {
         p.ready = await M.attach.add({ name: p.name, kind: 'file', bytes: await file.arrayBuffer() })
       }
-    } catch (e) { p.error = String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') }
+    } catch (e) { p.error = errText(e) }
     p.busy = false; renderTray()
   }
   input.focus()
@@ -716,11 +782,16 @@ M.setup.onProgress(({ key, got, total, done, error, checking }) => {
 // One recorder; it cuts speech into segments at pauses. Speech is told from noise by the Silero speech detector (in the
 // main process) when it is there, else by a loudness gate with an adaptive noise floor.
 class Recorder {
+  // stopped = stop() was called, maybe while the mic was still opening: then it is let go here, or it would stay on unseen
+  stopped = false
   async start({ onSegment, onLevel, silenceMs, maxMs = 28000 }) {
     this.stream = await openMic()
+    if (this.stopped) return this.stop(false)
     const useVad = settings.vad === 'silero' && await M.vad.start().catch(() => false)
-    this.ctx = new AudioContext({ sampleRate: 16000 })
-    await this.ctx.audioWorklet.addModule('worklet.js')
+    if (this.stopped) return this.stop(false)
+    const ctx = this.ctx = new AudioContext({ sampleRate: 16000 })
+    await ctx.audioWorklet.addModule('worklet.js').catch((e) => { if (!this.stopped) throw e })
+    if (this.stopped) return this.stop(false)
     const src = this.ctx.createMediaStreamSource(this.stream)
     this.node = new AudioWorkletNode(this.ctx, 'tap')
     src.connect(this.node)
@@ -761,6 +832,7 @@ class Recorder {
     }
   }
   stop(flush = true) {
+    this.stopped = true
     if (flush) this.flush?.()
     this.node?.port && (this.node.port.onmessage = null)
     this.stream?.getTracks().forEach((t) => t.stop())
@@ -781,10 +853,12 @@ function toWav(frames) {
 const meter = $('#meter i')
 const showLevel = (x) => { meter.style.width = Math.round(x * 100) + '%' }
 
-function earsReady() {
+async function earsReady() {
   if (status.ears?.state === 'ready') return true
-  if (status.ears?.state === 'sleeping' || status.ears?.state === 'starting') { M.ears.wake(); return true } // it is ready by the time the first words are in
-  addMsg('system', status.ears?.state === 'starting' ? 'Whisper is still loading, try again in a moment.' : status.ears?.state === 'missing' ? 'The speech model is not downloaded yet — click the status dots or Settings › Downloads.' : 'Whisper is not running. Check Settings.')
+  // resting, loading, or stopped by a crash: it is started now and usually ready by the time the first words are in
+  if (['sleeping', 'starting'].includes(status.ears?.state)) { M.ears.wake(); return true }
+  if (status.ears?.state === 'error' && await M.ears.wake() === 'starting') return true
+  addMsg('system', status.ears?.state === 'missing' ? 'The speech model is not downloaded yet — click the status dots or Settings › Downloads.' : 'Whisper is not running. Check Settings.')
   return false
 }
 // Opens the chosen mic. If it is gone (unplugged, or Windows gave it a new ID), falls back to the default mic, forgets
@@ -812,13 +886,21 @@ function micError(e) {
   addMsg('system', 'Microphone: ' + (say || e?.message || e))
 }
 
+// The mic does one thing at a time (they would share the speech detector and mix each other up)
+function micTaken(by) {
+  const now = saving ? 'The last dictation is still being saved.' : dict && by !== 'dictate' ? 'Finish the dictation first.' : typing && by !== 'type' ? 'Stop typing by voice first (its hotkey, again).' : ''
+  if (now) addMsg('system', now)
+  return !!now
+}
+
 // Talk: one utterance, sent as a chat message
 let talk = null
 $('#talk').onclick = async () => {
   if (talk) { talk.stop(true); return }
-  if (dict || !earsReady()) return
+  if (micTaken('talk')) return
   const rec = new Recorder()
-  talk = rec
+  talk = rec // at once, so a second click stops it instead of starting another
+  if (!(await earsReady()) || rec.stopped) { if (talk === rec) talk = null; return }
   $('#talk').classList.add('live')
   const end = () => { if (talk !== rec) return; talk = null; rec.stop(false); $('#talk').classList.remove('live'); showLevel(0) }
   try {
@@ -827,20 +909,21 @@ $('#talk').onclick = async () => {
       onLevel: showLevel,
       onSegment: async (wav) => {
         end()
-        input.placeholder = 'Listening…'
-        try { const t = await M.ears.transcribe(wav); if (t) sendChat(t) } catch (e) { addMsg('system', e.message) } finally { input.placeholder = 'Message, or click the mic…' }
+        input.placeholder = 'Writing down what you said…'
+        try { const t = await M.ears.transcribe(wav); if (t) sendChat(t); else addMsg('system', "Didn't catch that.") } catch (e) { addMsg('system', errText(e)) } finally { input.placeholder = PLACEHOLDER }
       },
     })
+    if (rec.stopped) return end()
     input.placeholder = 'Listening… pause to send'
     const origStop = rec.stop.bind(rec)
-    rec.stop = (flush) => { origStop(flush); end(); if (!flush) input.placeholder = 'Message, or click the mic…' }
+    rec.stop = (flush) => { origStop(flush); end(); if (!flush) input.placeholder = PLACEHOLDER }
   } catch (e) { end(); micError(e) }
 }
 
 // Dictate: keeps listening, every phrase is transcribed in order and added to the live note
-let dict = null
+let dict = null, saving = false
 async function startDictation() {
-  if (dict || !earsReady()) return
+  if (dict || micTaken('dictate') || !(await earsReady()) || dict) return
   if (talk) talk.stop(false)
   const rec = new Recorder()
   const d = dict = { rec, parts: [], queue: Promise.resolve(), started: Date.now(), timer: null, cancelled: false }
@@ -856,11 +939,11 @@ async function startDictation() {
         const slot = el('span', 'pending', '… ')
         $('#dictText').append(slot); $('#dictText').scrollTop = 1e9
         d.queue = d.queue.then(async () => {
-          try { const t = await M.ears.transcribe(wav); if (t) { d.parts.push(t); slot.className = ''; slot.textContent = t + ' ' } else slot.remove() } catch (e) { slot.textContent = '[' + e.message + '] ' }
+          try { const t = await M.ears.transcribe(wav); if (t) { d.parts.push(t); slot.className = ''; slot.textContent = t + ' ' } else slot.remove() } catch (e) { slot.textContent = '[' + errText(e) + '] ' }
         })
       },
     })
-  } catch (e) { endDictation(true); micError(e) }
+  } catch (e) { if (dict === d) endDictation(true); micError(e) }
 }
 async function endDictation(cancel) {
   const d = dict; if (!d) return
@@ -870,11 +953,18 @@ async function endDictation(cancel) {
   clearInterval(d.timer); showLevel(0)
   $('#dictate').classList.remove('live')
   if (cancel) { $('#dictation').hidden = true; return }
-  $('#dictStop').disabled = true; $('#dictStop').textContent = 'Saving…'
-  await d.queue
-  const transcript = d.parts.join(' ').trim()
-  const note = transcript ? await M.notes.fromDictation(transcript) : null
-  $('#dictation').hidden = true; $('#dictStop').disabled = false; $('#dictStop').textContent = 'Save note'
+  saving = true; $('#dictation').classList.add('saving'); $('#dictStop').disabled = $('#dictCancel').disabled = true; $('#dictStop').textContent = 'Saving…'
+  let note = null, transcript = ''
+  try {
+    await d.queue
+    transcript = d.parts.join(' ').trim()
+    note = transcript ? await M.notes.fromDictation(transcript) : null
+  } catch (e) {
+    addMsg('system', `The note could not be saved (${errText(e)}). What you said is in the message box, so it is not lost.`)
+    input.value = [input.value.trim(), transcript].filter(Boolean).join('\n\n'); autosize(); return
+  } finally {
+    saving = false; $('#dictation').hidden = true; $('#dictation').classList.remove('saving'); $('#dictStop').disabled = $('#dictCancel').disabled = false; $('#dictStop').textContent = 'Save note'
+  }
   if (note) { const m = addMsg('system', ''); m.querySelector('.body').replaceChildren(savedChip(note)) }
   else addMsg('system', 'Nothing was heard, so no note was saved.')
 }
@@ -887,17 +977,19 @@ M.onDictateHotkey(() => (dict ? endDictation(false) : startDictation()))
 let typing = null
 async function toggleTyping() {
   if (typing) { const r = typing; typing = null; r.stop(true); M.type.state(false); return }
-  if (dict || talk) return addMsg('system', 'Stop the mic first, then start typing by voice.')
-  if (!earsReady()) return
+  if (talk) return addMsg('system', 'Stop the mic first, then start typing by voice.')
+  if (micTaken('type')) return
   const rec = new Recorder(); typing = rec
+  if (!(await earsReady())) { if (typing === rec) typing = null; return }
+  if (typing !== rec) return
   M.type.state(true)
   let queue = Promise.resolve()
   try {
     await rec.start({
       silenceMs: Math.max(600, (Number(settings.silenceMs) || 1000) - 300),
-      onSegment: (wav) => { queue = queue.then(async () => { try { const t = await M.ears.transcribe(wav); if (t) await M.type.text(t) } catch (e) { addMsg('system', e.message) } }) },
+      onSegment: (wav) => { queue = queue.then(async () => { try { const t = await M.ears.transcribe(wav); if (t) await M.type.text(t) } catch (e) { addMsg('system', errText(e)) } }) },
     })
-  } catch (e) { typing = null; M.type.state(false); micError(e) }
+  } catch (e) { if (typing === rec) { typing = null; M.type.state(false) } micError(e) }
 }
 M.onTypeHotkey(toggleTyping)
 
@@ -914,14 +1006,93 @@ $('#pin').onclick = async () => { const on = await M.win.pin(); $('#pin').classL
 let drawerOpen = false, lastTab = 'chats'
 function openDrawer(tab = lastTab) {
   drawerOpen = true
-  $('#drawer').classList.add('open'); $('#drawer').setAttribute('aria-hidden', 'false'); $('#scrim').hidden = false
+  $('#drawer').classList.add('open'); $('#drawer').inert = false; $('#scrim').hidden = false
   showTab(tab)
 }
-function closeDrawer() { flushNote(); drawerOpen = false; $('#drawer').classList.remove('open'); $('#drawer').setAttribute('aria-hidden', 'true'); $('#scrim').hidden = true }
+function closeDrawer() { flushNote(); drawerOpen = false; $('#drawer').classList.remove('open'); $('#drawer').inert = true; $('#scrim').hidden = true }
 $('#burger').onclick = () => (drawerOpen ? closeDrawer() : openDrawer())
 $('#drawerClose').onclick = closeDrawer
 $('#scrim').onclick = closeDrawer
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && drawerOpen) closeDrawer() })
+document.addEventListener('keydown', (e) => {
+  if (e.defaultPrevented) return
+  if (e.key === 'Escape') {
+    // the topmost thing first
+    const viewer = $('.viewer')
+    if (viewer) viewer.remove()
+    else if (!$('#news').hidden) $('#newsClose').click()
+    else if (drawerOpen) closeDrawer()
+    else if (!$('#find').hidden) closeFind()
+    return
+  }
+  if (!e.ctrlKey || e.altKey || e.metaKey || !$('#news').hidden) return
+  const key = e.key.toLowerCase()
+  if (key === 'n' && e.shiftKey) openNote(null)
+  else if (key === 'n') { if (drawerOpen) closeDrawer(); newConv() }
+  else if (key === 'f') {
+    if (drawerOpen && !$('#tab-notes').hidden) $('#noteSearch').focus()
+    else if (drawerOpen && !$('#tab-chats').hidden) $('#chatSearch').focus()
+    else { if (drawerOpen) closeDrawer(); openFind() }
+  } else if (key === 'k') { openDrawer('chats'); $('#chatSearch').focus(); $('#chatSearch').select() }
+  else if (key === ',') openDrawer('settings')
+  else return
+  e.preventDefault()
+})
+input.addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowUp' || input.value || e.ctrlKey || e.shiftKey || e.altKey) return
+  const m = lastOf('.msg.user'); if (m && !busyNow()) { e.preventDefault(); editMsg(m) }
+})
+
+// ---------- find in the conversation ----------
+// Marks the words with the browser's highlights, so the messages themselves are not changed.
+let hits = [], hitAt = -1, findT = null
+async function openFind(words) {
+  $('#find').hidden = false
+  if (words != null && words !== '') $('#findText').value = words
+  const c = await M.chat.history()
+  if (!busyNow() && c.id === convId && c.messages.length > shownCount) showConv(c, c.messages.length) // look through all of it
+  $('#findText').focus(); $('#findText').select()
+  runFind(true)
+}
+function closeFind() {
+  if ($('#find').hidden) return
+  $('#find').hidden = true; hits = []; hitAt = -1
+  CSS.highlights.delete('find'); CSS.highlights.delete('find-now'); input.focus()
+}
+function runFind(fresh) {
+  const q = $('#findText').value.trim().toLowerCase()
+  hits = []
+  if (q) for (const body of chatBox.querySelectorAll('.msg:not(.system) .bubble > .body')) {
+    // the text of the whole message, so words that are partly bold or a link are found too
+    const walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT), nodes = []
+    let text = ''
+    while (walk.nextNode()) { nodes.push([text.length, walk.currentNode]); text += walk.currentNode.data }
+    const low = text.toLowerCase()
+    if (low.length !== text.length) continue // a letter that changes length in lower case would shift every place after it
+    const place = (i) => { const [from, node] = nodes.findLast(([f]) => f <= i); return [node, i - from] }
+    for (let i = low.indexOf(q); i >= 0; i = low.indexOf(q, i + q.length)) {
+      const range = new Range(), [en, eo] = place(i + q.length - 1)
+      range.setStart(...place(i)); range.setEnd(en, eo + 1); hits.push(range)
+    }
+  }
+  CSS.highlights.set('find', new Highlight(...hits))
+  if (fresh || hitAt >= hits.length) hitAt = hits.length - 1 // the newest first, like the chat itself
+  showHit()
+}
+function showHit() {
+  const h = hits[hitAt]
+  $('#findCount').textContent = $('#findText').value.trim() ? (hits.length ? `${hitAt + 1}/${hits.length}` : 'none') : ''
+  $('#findPrev').disabled = $('#findNext').disabled = hits.length < 2
+  if (!h) return CSS.highlights.delete('find-now')
+  CSS.highlights.set('find-now', new Highlight(h))
+  const r = h.getBoundingClientRect(), box = chatBox.getBoundingClientRect()
+  if (r.top < box.top + 50 || r.bottom > box.bottom - 20) { following = false; chatBox.scrollTo({ top: chatBox.scrollTop + r.top - box.top - box.height / 2, behavior: 'instant' }) }
+}
+const stepHit = (d) => { runFind(false); if (hits.length) { hitAt = (hitAt + d + hits.length) % hits.length; showHit() } }
+$('#findText').addEventListener('input', () => { clearTimeout(findT); findT = setTimeout(() => runFind(true), 120) })
+$('#findText').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); stepHit(e.shiftKey ? 1 : -1) } })
+$('#findPrev').onclick = () => stepHit(-1)
+$('#findNext').onclick = () => stepHit(1)
+$('#findClose').onclick = closeFind
 for (const b of document.querySelectorAll('[data-tab]')) b.onclick = () => showTab(b.dataset.tab)
 function showTab(tab) {
   for (const b of document.querySelectorAll('[data-tab]')) b.classList.toggle('active', b.dataset.tab === tab || (tab === 'note' && b.dataset.tab === 'notes'))
@@ -945,13 +1116,13 @@ async function renderChats() {
     const b = el('div', 'note' + (c.id === convId ? ' current' : '')); b.tabIndex = 0; b.setAttribute('role', 'button')
     const t = el('div', 't')
     const acts = el('span', 'acts')
-    const ren = el('span', '', 'Rename'); ren.title = 'Rename'
-    const del = el('span', '', 'Delete'); del.title = 'Delete'
-    acts.append(ren, del)
+    const ren = iconBtn('edit', 'Rename'), save = iconBtn('save', 'Export as a Markdown file'), del = iconBtn('trash', 'Delete')
+    acts.append(ren, save, del)
+    save.onclick = (e) => { e.stopPropagation(); M.chat.exportOne(c.id) }
     t.append(el('span', '', c.title), el('small', '', when(c.updated)), acts)
     b.append(t, el('div', 'p', c.preview))
-    b.onclick = () => { openConv(c.id); closeDrawer() }
-    b.onkeydown = (e) => { if (e.key === 'Enter') b.onclick() }
+    b.onclick = () => { openConv(c.id, q && !c.title.toLowerCase().includes(q.toLowerCase()) ? q : ''); closeDrawer() }
+    b.onkeydown = (e) => { if (e.target === b && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); b.onclick() } }
     ren.onclick = async (e) => {
       e.stopPropagation()
       const name = el('input'); name.value = c.title
@@ -966,6 +1137,7 @@ async function renderChats() {
       e.stopPropagation()
       if (!confirm(`Delete the conversation "${c.title}"?`)) return
       const now = await M.chat.remove(c.id)
+      if (now === null) { b.querySelector('.p').textContent = 'A reply is still being written here. Stop it first, then delete.'; return }
       if (now !== convId || c.id === convId) await loadHistory()
       renderChats()
     }
@@ -982,16 +1154,22 @@ const when = (t) => { const d = new Date(t), now = new Date(); return d.toDateSt
 const whenFull = (t) => new Date(t).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 const tagsOf = (text) => [...new Set([...String(text).matchAll(/(?:^|\s)#([\p{L}\p{N}_-]{2,30})/gu)].map((m) => m[1].toLowerCase()))]
 const tasksOf = (text) => { const all = String(text).match(/^\s*[-*] \[[ xX]\]/gm) || []; return { all: all.length, done: all.filter((t) => /\[[xX]\]/.test(t)).length } }
+const REPEAT = { daily: 'every day', weekdays: 'on weekdays', weekly: 'every week', monthly: 'every month' }
 const upcoming = (n) => !!n.remind && !n.reminded
 // list previews without the Markdown marks
-const plain = (text) => String(text).replace(/^\s*[-*] \[[ xX]\]\s*/gm, '☐ ').replace(/^#{1,4}\s+|^\s*[-*]\s+/gm, '').replace(/[*`]/g, '').replace(/\s+/g, ' ').trim()
+const plain = (text) => String(text).replace(/^\s*[-*] \[[xX]\]\s*/gm, '☑ ').replace(/^\s*[-*] \[ \]\s*/gm, '☐ ').replace(/^#{1,4}\s+|^\s*[-*]\s+/gm, '').replace(/[*`]/g, '').replace(/\s+/g, ' ').trim()
 let noteFilter = 'all' // all | pinned | remind | trash | #tag
 let undoNote = null // the note just moved to Trash, offered back for a few seconds
 
+let notesRun = 0
 async function renderNotes() {
+  const run = ++notesRun // a search takes a moment: only the newest one may fill the list
   const q = $('#noteSearch').value.trim()
   const all = await M.notes.list()
   const trash = await M.notes.trash()
+  // the search first: from here to the end nothing waits, so two of these can't both add to the list
+  const found = q && noteFilter !== 'trash' ? await M.notes.search(q) : []
+  if (run !== notesRun) return
   // filters: only the ones that have something in them
   const tags = new Map()
   for (const n of all) for (const t of tagsOf(n.text)) tags.set(t, (tags.get(t) || 0) + 1)
@@ -1033,10 +1211,9 @@ async function renderNotes() {
   else if (noteFilter.startsWith('#')) shown = shown.filter((n) => tagsOf(n.text).includes(noteFilter.slice(1)))
   if (q) {
     // words first, then by meaning; the filter still applies
-    const hits = await M.notes.search(q)
     const inFilter = new Map(shown.map((n) => [n.id, n]))
     const words = shown.filter((n) => (n.title + ' ' + n.text).toLowerCase().includes(q.toLowerCase()))
-    shown = [...new Set([...words.map((n) => n.id), ...hits.map((h) => h.id)])].map((id) => inFilter.get(id)).filter(Boolean)
+    shown = [...new Set([...words.map((n) => n.id), ...found.map((h) => h.id)])].map((id) => inFilter.get(id)).filter(Boolean)
   }
   if (!shown.length) list.append(el('div', 'empty', q || noteFilter !== 'all' ? 'No notes match.' : 'No notes yet. Dictate one with the note button, write one with New, or ask the assistant to remember something.'))
   for (const n of shown) {
@@ -1044,7 +1221,7 @@ async function renderNotes() {
     const t = el('div', 't'); t.append(el('span', '', (n.pinned ? '📌 ' : '') + (n.source === 'voice' ? '🎙 ' : '') + n.title), el('small', '', when(n.updated)))
     b.append(t)
     const meta = el('div', 'meta2'), tasks = tasksOf(n.text)
-    if (upcoming(n)) meta.append(el('span', 'due', '⏰ ' + whenFull(n.remind)))
+    if (upcoming(n)) meta.append(el('span', 'due', '⏰ ' + whenFull(n.remind) + (n.repeat ? ` · ${REPEAT[n.repeat]}` : '')))
     if (tasks.all) meta.append(el('span', '', `☑ ${tasks.done}/${tasks.all}`))
     for (const tg of tagsOf(n.text).slice(0, 4)) meta.append(el('span', 'tag', '#' + tg))
     if (meta.children.length) b.append(meta)
@@ -1065,7 +1242,22 @@ M.notes.onChanged(async () => {
   }
 })
 M.notes.onOpen((id) => openNote(id))
-M.notes.onDue(({ id, title }) => addMsg('system', `⏰ Reminder: **${title}**`, { recalled: [{ id, title }] }))
+M.notes.onDue(({ id, title }) => {
+  const m = addMsg('system', '')
+  m.querySelector('.body').replaceChildren('⏰ Reminder: ', el('b', '', title))
+  const box = el('div', 'chips'), open = el('button', 'chip', 'Open note'); open.onclick = () => openNote(id); box.append(open)
+  const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1); tomorrow.setHours(9, 0, 0, 0)
+  for (const [label, at] of [['In 10 min', () => Date.now() + 6e5], ['In 1 hour', () => Date.now() + 36e5], ['Tomorrow 9:00', () => +tomorrow]]) {
+    const b = el('button', 'chip', label); b.title = 'Remind me again then'
+    b.onclick = async () => {
+      const n = await M.notes.update({ id, remind: at(), snooze: true })
+      box.replaceChildren(open, el('span', 'chip undone-label', n ? '⏰ ' + whenFull(n.remind) : 'the note is gone'))
+      if (drawerOpen && !$('#tab-notes').hidden) renderNotes()
+    }
+    box.append(b)
+  }
+  beforeFoot(m, box)
+})
 
 // one note: read view (checklists can be ticked) or editing; every change saves itself
 let currentNote = null, editing = false, dirty = false, saveT = null
@@ -1092,9 +1284,9 @@ function fillNote() {
   const n = currentNote
   $('#noteTitle').value = n.title; $('#noteText').value = n.text
   const where = n.source === 'voice' ? 'Dictated' : n.source === 'chat' ? 'From chat' : n.source === 'file' ? 'Imported' : 'Written'
-  $('#noteMeta').textContent = n.id ? `${where} · created ${new Date(n.created).toLocaleString()}${n.updated !== n.created ? ' · edited ' + new Date(n.updated).toLocaleString() : ''}${upcoming(n) ? ' · ⏰ ' + whenFull(n.remind) : ''}` : 'New note'
+  $('#noteMeta').textContent = n.id ? `${where} · created ${new Date(n.created).toLocaleString()}${n.updated !== n.created ? ' · edited ' + new Date(n.updated).toLocaleString() : ''}${upcoming(n) ? ' · ⏰ ' + whenFull(n.remind) + (n.repeat ? ', ' + REPEAT[n.repeat] : '') : ''}` : 'New note'
   for (const id of ['#noteDelete', '#noteAsk', '#notePin', '#noteRemind', '#noteAi']) $(id).hidden = !n.id
-  $('#notePin').classList.toggle('on', !!n.pinned); $('#notePin').title = n.pinned ? 'Unpin' : 'Pin to the top of the list'
+  $('#notePin').classList.toggle('on', !!n.pinned); $('#notePin').title = n.pinned ? 'Unpin' : 'Pin to the top of the list'; $('#notePin').setAttribute('aria-pressed', !!n.pinned)
   $('#noteRemind').classList.toggle('on', !!upcoming(n))
   $('#noteView').innerHTML = noteView(n.text)
   // a dictated note keeps the words as they were heard, folded under it
@@ -1124,7 +1316,10 @@ async function flushNote() {
   dirty = false
   const title = $('#noteTitle').value, text = $('#noteText').value
   if (!currentNote.id && !title.trim() && !text.trim()) return
-  currentNote = currentNote.id ? await M.notes.update({ id: currentNote.id, title, text }) : await M.notes.create({ title, text, source: 'typed' })
+  const note = currentNote, saved = note.id ? await M.notes.update({ id: note.id, title, text }) : await M.notes.create({ title, text, source: 'typed' })
+  if (currentNote !== note) return // another note was opened meanwhile
+  // it was deleted elsewhere (Undo in the chat) while open here: keep what is written as a new note
+  currentNote = saved || await M.notes.create({ title, text, source: 'typed' })
   for (const id of ['#noteDelete', '#noteAsk', '#notePin', '#noteRemind', '#noteAi']) $(id).hidden = false
   $('#noteMeta').textContent = 'Saved · ' + new Date(currentNote.updated).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
@@ -1150,13 +1345,14 @@ $('#noteRemind').onclick = () => {
   const d = upcoming(currentNote) ? new Date(currentNote.remind) : new Date(Date.now() + 864e5)
   if (!upcoming(currentNote)) d.setHours(9, 0, 0, 0)
   $('#noteRemindAt').value = new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16)
+  $('#noteRepeat').value = upcoming(currentNote) && currentNote.repeat || ''
   $('#noteRemindClear').hidden = !upcoming(currentNote)
 }
 $('#noteRemindSet').onclick = async () => {
   const t = new Date($('#noteRemindAt').value).getTime()
   if (!(t > Date.now())) return ($('#noteRemindAt').style.borderColor = 'var(--danger)')
   $('#noteRemindAt').style.borderColor = ''
-  currentNote = await M.notes.update({ id: currentNote.id, remind: t }); $('#noteRemindRow').hidden = true; fillNote()
+  currentNote = await M.notes.update({ id: currentNote.id, remind: t, repeat: $('#noteRepeat').value }); $('#noteRemindRow').hidden = true; fillNote()
 }
 $('#noteRemindClear').onclick = async () => { currentNote = await M.notes.update({ id: currentNote.id, remind: null }); $('#noteRemindRow').hidden = true; fillNote() }
 $('#noteAi').onclick = () => { $('#noteAiRow').hidden = !$('#noteAiRow').hidden; $('#noteRemindRow').hidden = true; $('#noteAiState').textContent = '' }
@@ -1168,7 +1364,7 @@ for (const b of document.querySelectorAll('[data-ai]')) b.onclick = async () => 
     const r = await M.notes.ai(currentNote.id, b.dataset.ai)
     if (r?.note) { currentNote = r.note; fillNote(); setEditing(false) }
     state.textContent = r?.added ? (b.dataset.ai === 'summary' ? 'Summary added at the top.' : 'To-do list added at the end.') : r?.message || 'Nothing to add.'
-  } catch (err) { state.textContent = 'Failed: ' + String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') }
+  } catch (err) { state.textContent = 'Failed: ' + errText(err) }
   for (const x of document.querySelectorAll('[data-ai]')) x.disabled = false
 }
 $('#noteDelete').onclick = async () => {
@@ -1264,54 +1460,57 @@ $('#updateNow').onclick = () => M.update.install()
 $('#updateLater').onclick = () => { $('#updateBar').hidden = true }
 
 // ---------- settings ----------
+// adv: folded away under Advanced
 const FIELDS = [
   ['Chat model', 'llm', 'chat', [
     ['llmMode', 'select', 'Runs on', { options: [['managed', 'llama.cpp started by Murmur'], ['external', 'Another OpenAI-compatible server']] }],
-    ['llamaServer', 'file', 'llama-server.exe', { when: 'managed' }],
     ['llmModel', 'file', 'Model (.gguf)', { when: 'managed', list: 'llm' }],
-    ['llmDraft', 'file', 'Draft / MTP model (optional, speeds it up)', { when: 'managed' }],
-    ['llmVision', 'file', 'Vision file / mmproj (optional, lets it see images)', { when: 'managed' }],
-    ['llmCtx', 'number', 'Context size (tokens)', { when: 'managed' }],
-    ['llmPort', 'number', 'Port', { when: 'managed' }],
-    ['llmArgs', 'textarea', 'Extra llama-server arguments', { when: 'managed' }],
     ['externalUrl', 'text', 'Server URL (…/v1)', { when: 'external' }],
     ['externalModel', 'text', 'Model name', { when: 'external' }],
     ['externalKey', 'password', 'API key (if needed)', { when: 'external' }],
     ['thinking', 'check', 'Think before answering (better on hard questions, slower)', { when: 'managed' }],
-    ['temperature', 'number', 'Temperature', { step: 0.05 }],
-    ['llmIdleMin', 'number', 'Free its video memory after this many idle minutes (0 = never)', { when: 'managed' }],
     ['webSearch', 'select', 'Web search (through Microsoft Edge)', { options: [['auto', 'When the assistant needs it, or with 🌐'], ['button', 'Only when I press 🌐'], ['off', 'Off']] }],
     ['systemPrompt', 'textarea', 'Personality / instructions'],
+    ['llamaServer', 'file', 'llama-server.exe', { when: 'managed', adv: 1 }],
+    ['llmDraft', 'file', 'Draft / MTP model (optional, speeds it up)', { when: 'managed', adv: 1 }],
+    ['llmVision', 'file', 'Vision file / mmproj (optional, lets it see images)', { when: 'managed', adv: 1 }],
+    ['llmCtx', 'number', 'Context size (tokens)', { when: 'managed', adv: 1 }],
+    ['llmPort', 'number', 'Port', { when: 'managed', adv: 1 }],
+    ['llmArgs', 'textarea', 'Extra llama-server arguments', { when: 'managed', adv: 1 }],
+    ['temperature', 'number', 'Temperature', { step: 0.05, adv: 1 }],
+    ['llmIdleMin', 'number', 'Free its video memory after this many idle minutes (0 = never)', { when: 'managed', adv: 1 }],
   ]],
-  ['Whisper (listening)', 'ears', 'listen', [
-    ['whisperServer', 'file', 'whisper-server.exe (Vulkan build)'],
-    ['whisperModel', 'file', 'Whisper model (.bin)', { list: 'whisper' }],
-    ['whisperLang', 'text', 'Language (en, tl, ja… or auto)'],
-    ['whisperPort', 'number', 'Port'],
+  ['Listening (Whisper)', 'ears', 'listen', [
     ['micDevice', 'mic', 'Microphone'],
-    ['vad', 'select', 'Telling speech from noise', { options: [['silero', 'Speech detector (Silero, recommended)'], ['level', 'Loudness only']] }],
-    ['vadLevel', 'number', 'Loudness gate, when loudness only (lower = more sensitive)', { step: 0.001 }],
-    ['whisperHints', 'check', 'Tell Whisper the names in my notes, so it spells them right'],
-    ['earsIdleMin', 'number', 'Free its video memory after this many minutes without the mic (0 = never)'],
-    ['silenceMs', 'number', 'Pause that ends a sentence (ms)', { step: 50 }],
+    ['whisperLang', 'text', 'Language (en, tl, ja… or auto)'],
+    ['whisperModel', 'file', 'Speech model (.bin)', { list: 'whisper' }],
+    ['whisperServer', 'file', 'whisper-server.exe (Vulkan build)', { adv: 1 }],
+    ['whisperPort', 'number', 'Port', { adv: 1 }],
+    ['vad', 'select', 'Telling speech from noise', { options: [['silero', 'Speech detector (Silero, recommended)'], ['level', 'Loudness only']], adv: 1 }],
+    ['vadLevel', 'number', 'Loudness gate, when loudness only (lower = more sensitive)', { step: 0.001, adv: 1 }],
+    ['whisperHints', 'check', 'Tell Whisper the names in my notes, so it spells them right', { adv: 1 }],
+    ['earsIdleMin', 'number', 'Free its video memory after this many minutes without the mic (0 = never)', { adv: 1 }],
+    ['silenceMs', 'number', 'Pause that ends a sentence (ms)', { step: 50, adv: 1 }],
   ]],
   ['Memory (embeddings)', 'memory', 'memory', [
-    ['embedDir', 'folder', 'Models folder'],
-    ['embedModel', 'text', 'Model id (folder inside it)'],
-    ['embedDtype', 'select', 'Weights', { options: [['q8', 'q8'], ['q4', 'q4'], ['fp16', 'fp16'], ['fp32', 'fp32']] }],
-    ['recallCount', 'number', 'Notes brought into a chat (max)'],
-    ['recallMin', 'number', 'How close a note must be (0-1)', { step: 0.01 }],
     ['recallChats', 'check', 'Bring up related past conversations too'],
     ['tidyNotes', 'check', 'Organize dictated notes (title, cleaned-up and in order)'],
+    ['embedDir', 'folder', 'Models folder', { adv: 1 }],
+    ['embedModel', 'text', 'Model id (folder inside it)', { adv: 1 }],
+    ['embedDtype', 'select', 'Weights', { options: [['q8', 'q8'], ['q4', 'q4'], ['fp16', 'fp16'], ['fp32', 'fp32']], adv: 1 }],
+    ['recallCount', 'number', 'Notes brought into a chat (max)', { adv: 1 }],
+    ['recallMin', 'number', 'How close a note must be (0-1)', { step: 0.01, adv: 1 }],
   ]],
   ['Window', null, 'app', [
     ['alwaysOnTop', 'check', 'Keep on top of other windows'],
-    ['hotkeyShow', 'text', 'Show / hide hotkey'],
-    ['hotkeyDictate', 'text', 'Dictate hotkey'],
-    ['hotkeyScreen', 'text', 'Ask about the screen hotkey'],
-    ['hotkeyType', 'text', 'Type what I say (into any app) hotkey'],
     ['closeToTray', 'check', 'Closing keeps Murmur in the tray (reminders still come)'],
     ['startAtLogin', 'check', 'Start with Windows (in the tray)'],
+  ]],
+  ['Hotkeys (work in any app)', null, 'app', [
+    ['hotkeyShow', 'hotkey', 'Show or hide Murmur'],
+    ['hotkeyDictate', 'hotkey', 'Dictate a note'],
+    ['hotkeyScreen', 'hotkey', 'Ask about the screen'],
+    ['hotkeyType', 'hotkey', 'Type what I say, into any app'],
   ]],
   ['Updates', null, 'app', [
     ['autoUpdate', 'check', 'Download new versions by themselves (you choose when to restart)'],
@@ -1321,13 +1520,18 @@ const FIELDS = [
 const SUBTABS = [['chat', 'Chat'], ['listen', 'Listening'], ['memory', 'Memory'], ['snippets', 'Snippets'], ['app', 'App']]
 let subTab = 'chat'
 let found = { whisper: [], llm: [] }
-async function renderSettings() {
+const openAdv = new Set()
+let showSub = () => {}, unsaved = false
+function setUnsaved(on) { unsaved = on; $('#settingsSave').disabled = !on; $('#settingsSave').textContent = on ? 'Save changes' : 'Save' }
+$('#settingsForm').addEventListener('input', () => setUnsaved(true))
+async function renderSettings(note = '') {
+  if (unsaved && $('#settingsForm').children.length) return showSub(subTab) // changes not saved yet stay as they are
   const r = await M.settings.get()
   settings = r.settings; found = r.found
   const mics = (await navigator.mediaDevices.enumerateDevices().catch(() => [])).filter((d) => d.kind === 'audioinput')
   const form = $('#settingsForm'); form.innerHTML = ''
   const bar = el('div', 'subtabs'); bar.setAttribute('role', 'tablist')
-  const show = (id) => {
+  const show = showSub = (id) => {
     subTab = id
     bar.querySelectorAll('button').forEach((b) => { const on = b.dataset.sub === id; b.classList.toggle('active', on); b.setAttribute('aria-selected', on) })
     form.querySelectorAll('[data-sub]:not(button)').forEach((n) => { n.hidden = n.dataset.sub !== id })
@@ -1340,10 +1544,12 @@ async function renderSettings() {
   for (const [title, key, sub, fields] of FIELDS) {
     const fs = el('fieldset'); fs.dataset.sub = sub; const lg = el('legend', '', title)
     if (key) {
-      const st = el('span', 'st'); st.dataset.st = key; lg.append(st)
       const rs = el('button', 'ghost small', 'Restart'); rs.type = 'button'; rs.onclick = () => M.settings.restart(key); lg.append(rs)
+      const st = el('span', 'st'); st.dataset.st = key; lg.append(st)
     }
     fs.append(lg)
+    const more = el('details', 'adv'); more.append(el('summary', '', 'Advanced')); more.open = openAdv.has(sub)
+    more.ontoggle = () => (more.open ? openAdv.add(sub) : openAdv.delete(sub))
     for (const [name, type, label, opt = {}] of fields) {
       const lab = el('label', type === 'check' ? 'check' : ''); lab.dataset.when = opt.when || ''
       let inp
@@ -1357,6 +1563,7 @@ async function renderSettings() {
       else if (type === 'check') { inp = el('input'); inp.type = 'checkbox'; inp.checked = !!settings[name] }
       else {
         inp = el('input'); inp.type = type === 'number' ? 'number' : type === 'password' ? 'password' : 'text'
+        if (type === 'hotkey') { inp.readOnly = true; inp.placeholder = 'None'; inp.title = 'Click, then press the keys you want. Backspace: none.'; inp.onkeydown = pressHotkey }
         if (opt.step) inp.step = opt.step
         inp.value = settings[name] ?? ''
         if (opt.list && found[opt.list]?.length) {
@@ -1369,11 +1576,13 @@ async function renderSettings() {
       if (type === 'check') lab.append(inp, el('span', '', label))
       else if (type === 'file' || type === 'folder') {
         const row = el('div', 'pick'); const b = el('button', 'ghost small', 'Browse'); b.type = 'button'
-        b.onclick = async () => { const p = await M.settings.pick({ folder: type === 'folder' }); if (p) inp.value = p }
+        b.onclick = async () => { const p = await M.settings.pick({ folder: type === 'folder' }); if (p) { inp.value = p; setUnsaved(true) } }
         row.append(inp, b); lab.append(el('span', '', label), row)
       } else lab.append(el('span', '', label), inp)
-      fs.append(lab)
+      if (type === 'hotkey' && settings[name] && r.hotkeysTaken?.includes(settings[name])) lab.append(el('span', 'bad-text', 'Not working: another app uses these keys. Pick others.'))
+      if (opt.adv) more.append(lab); else fs.append(lab)
     }
+    if (more.children.length > 1) fs.append(more)
     form.append(fs)
   }
   form.append(snippetEditor())
@@ -1383,6 +1592,20 @@ async function renderSettings() {
   mode.onchange = sync; sync()
   show(subTab)
   paintStatus(status)
+  setUnsaved(false)
+  if (note) $('#settingsSave').textContent = note
+}
+// a hotkey box is filled by pressing the keys, in the form Electron reads ("Control+Alt+M")
+function pressHotkey(e) {
+  if (e.key === 'Tab' || e.key === 'Escape') return
+  e.preventDefault()
+  const mods = [e.ctrlKey && 'Control', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Super'].filter(Boolean)
+  const key = /^Key[A-Z]$/.test(e.code) ? e.code.slice(3) : /^Digit\d$/.test(e.code) ? e.code.slice(5) : /^F\d{1,2}$/.test(e.code) ? e.code : { Space: 'Space', ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown', Insert: 'Insert' }[e.code]
+  if (e.key === 'Backspace' || e.key === 'Delete') this.value = ''
+  // a plain letter, or Shift and a letter, would take that key away from every other app
+  else if (key && (mods.some((m) => m !== 'Shift') || /^F\d/.test(key))) this.value = [...mods, key].join('+')
+  else return
+  setUnsaved(true)
 }
 $('#settingsSave').onclick = async () => {
   const next = {}
@@ -1391,10 +1614,12 @@ $('#settingsSave').onclick = async () => {
     next[inp.name] = t === 'check' ? inp.checked : t === 'number' ? Number(inp.value) : inp.value
   }
   const sn = readSnippets()
-  if (sn.error) { $('#settingsSave').textContent = sn.error; setTimeout(() => ($('#settingsSave').textContent = 'Save'), 2500); return }
+  if (sn.error) { const b = $('#settingsSave'); b.textContent = sn.error; setTimeout(() => setUnsaved(unsaved), 2500); return }
   next.snippets = sn.list
   settings = await M.settings.set(next)
-  $('#settingsSave').textContent = 'Saved'; setTimeout(() => ($('#settingsSave').textContent = 'Save'), 1000)
+  // a value that can't be used is not taken: the form goes back to the one in use, and says so
+  const refused = Object.keys(next).filter((k) => k !== 'snippets' && String(next[k]) !== String(settings[k])).length
+  unsaved = false; await renderSettings(refused ? `Saved, except ${refused} not valid` : 'Saved')
 }
 $('#openData').onclick = () => M.settings.openData()
 // Settings › Snippets: one row per snippet. Its fields have no name, so the form's own loop leaves them to readSnippets.
@@ -1409,9 +1634,9 @@ function snippetEditor() {
     const text = el('textarea'); text.rows = 3; text.placeholder = 'The prompt, e.g. Summarize this:\n\n{{text}}'; text.value = x.text; text.dataset.snip = 'text'
     const send = el('label', 'check'); const cb = el('input'); cb.type = 'checkbox'; cb.checked = x.send !== false; cb.dataset.snip = 'send'
     send.append(cb, el('span', '', 'Send right away'))
-    const del = el('button', 'ghost small', 'Delete'); del.type = 'button'; del.onclick = () => r.remove()
-    const top = el('div', 'snip-top'); top.append(el('span', 'slash', '/'), name, send, del)
-    r.append(top, text); list.append(r)
+    const del = el('button', 'ghost small', 'Delete'); del.type = 'button'; del.onclick = () => { r.remove(); setUnsaved(true) }
+    const top = el('div', 'snip-top'); top.append(el('span', 'slash', '/'), name, del)
+    r.append(top, text, send); list.append(r)
     return r
   }
   for (const x of settings.snippets || []) row(x)
@@ -1437,7 +1662,6 @@ function readSnippets() {
 ;(async () => {
   settings = (await M.settings.get()).settings
   $('#pin').classList.toggle('on', !!settings.alwaysOnTop)
-  input.placeholder = 'Message, or click the mic…'
   await loadHistory()
   await renderSetup(false) // only shows itself when a required model is missing
   input.focus()
@@ -1445,5 +1669,10 @@ function readSnippets() {
   const cl = await M.changelog.get()
   if (cl.since) showChangelog(false)
 })()
-$('#dots').onclick = () => { if (Object.values(status).some((s) => s.state === 'missing')) renderSetup(true) }
+// the dots: what is missing to download, else the settings of the part that is not well
+$('#dots').onclick = () => {
+  if (Object.values(status).some((s) => s.state === 'missing')) return renderSetup(true)
+  const bad = ['llm', 'ears', 'memory'].find((k) => status[k]?.state === 'error')
+  subTab = { llm: 'chat', ears: 'listen', memory: 'memory' }[bad || 'llm']; openDrawer('settings')
+}
 $('#openSetup').onclick = () => { closeDrawer(); renderSetup(true) }
