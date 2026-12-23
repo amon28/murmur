@@ -9,7 +9,7 @@
     "start": "electron .",
     "predist": "node scripts/vendor.js",
     "dist": "electron-builder --win nsis --publish never",
-    "test": "node --test tests/lib.test.js",
+    "test": "node --test tests/lib.test.js tests/websearch.test.js",
     "eval:intent": "node tests/intent-eval.js"
   },
   "private": true,

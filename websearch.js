@@ -3,6 +3,7 @@
 const { chromium } = require('playwright-core')
 const dns = require('node:dns/promises')
 const net = require('node:net')
+const http = require('node:http')
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36 Edg/141.0.0.0'
 const ENGINES = {
@@ -21,7 +22,7 @@ const ENGINES = {
 }
 const BLOCKED = ['just a moment', 'attention required', 'captcha', 'unusual traffic', 'are you a robot', 'verify you are human']
 
-let browser = null, context = null, starting = null, idleTimer = null
+let browser = null, context = null, guard = null, starting = null, idleTimer = null
 
 async function ensure() {
   clearTimeout(idleTimer)
@@ -29,37 +30,39 @@ async function ensure() {
   if (context) return context
   if (starting) return starting
   starting = (async () => {
+    guard ||= await startGuard()
     try {
-      browser = await chromium.launch({ channel: 'msedge', headless: true, args: ['--disable-blink-features=AutomationControlled'], timeout: 20000 })
+      browser = await chromium.launch({
+        channel: 'msedge', headless: true, timeout: 20000,
+        proxy: { server: `http://127.0.0.1:${guard.address().port}`, bypass: '<-loopback>' }, // loopback too: Chromium leaves it out otherwise
+        args: ['--disable-blink-features=AutomationControlled', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
+      })
+      const mine = browser
+      mine.on('disconnected', () => { if (browser === mine) browser = context = null }) // Edge crashed or was closed: the next search starts it again
     } catch (e) {
       throw new Error('Microsoft Edge could not be started for web search (' + String(e.message).split('\n')[0] + ')')
     }
-    context = await browser.newContext({ userAgent: USER_AGENT, locale: 'en-US', viewport: { width: 1280, height: 800 }, extraHTTPHeaders: { 'Accept-Language': 'en-US,en;q=0.9' } })
-    // every page the browser goes to is checked, redirects and frames included, not only the first address:
-    // a public page that redirects to the router or a local server is stopped there. Pictures, fonts and video are skipped.
-    await context.route('**/*', async (route) => {
-      const req = route.request(), type = req.resourceType()
-      if (['image', 'font', 'media'].includes(type)) return route.abort()
-      const url = req.url()
-      // data/blob/about belong to an already checked origin; everything else that leaves this PC - navigations, scripts,
-      // styles, fetch/XHR and websockets - must not point at this PC or the local network either
-      if (!/^(data|blob|about|chrome-extension|devtools):/i.test(url) && /^(https?|wss?):\/\//i.test(url)) {
-        const why = await unsafe(url.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:'))
-        if (why) return route.abort('blockedbyclient')
-      }
+    const ctx = await browser.newContext({ userAgent: USER_AGENT, locale: 'en-US', viewport: { width: 1280, height: 800 }, serviceWorkers: 'block', extraHTTPHeaders: { 'Accept-Language': 'en-US,en;q=0.9' } })
+    // Pictures, fonts and video are skipped, and local addresses refused early. This sees only the first address of a request,
+    // not where it is redirected to, and no websockets: the guard (startGuard) is what stops those.
+    await ctx.route('**/*', async (route) => {
+      const req = route.request(), url = req.url()
+      if (['image', 'font', 'media'].includes(req.resourceType())) return route.abort()
+      if (/^https?:\/\//i.test(url) && await unsafe(url)) return route.abort('blockedbyclient')
       return route.continue()
     })
-    await context.addInitScript(() => { Object.defineProperty(navigator, 'webdriver', { get: () => undefined }) })
-    return context
+    await ctx.addInitScript(() => { Object.defineProperty(navigator, 'webdriver', { get: () => undefined }) })
+    return (context = ctx)
   })().finally(() => { starting = null })
   return starting
 }
 
 async function close() {
   clearTimeout(idleTimer)
-  const b = browser
-  browser = context = null
+  const b = browser, g = guard
+  browser = context = guard = null
   try { await b?.close() } catch {}
+  try { g?.closeAllConnections(); g?.close() } catch {}
 }
 
 function unwrap(url) {
@@ -149,18 +152,55 @@ function PRIVATE(a) {
   return g.every((x) => x === 0) || (g.slice(0, 7).every((x) => x === 0) && g[7] === 1) || (g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xfe00) === 0xfc00
 }
 const hostCheck = new Map()
+// the public addresses of a host name; throws when any of them is on this PC or the local network, or there are none
+async function publicAddresses(name) {
+  const host = String(name).replace(/^\[|\]$/g, '')
+  if (/^localhost$|\.localhost$|\.local$|\.internal$|\.lan$/i.test(host)) throw new Error('local address')
+  const family = net.isIP(host)
+  if (family) { if (PRIVATE(host)) throw new Error('local address'); return [{ address: host, family }] }
+  const hit = hostCheck.get(host)
+  if (hit && Date.now() - hit.at < 15e3) return hit.list
+  let list = []
+  try { list = await dns.lookup(host, { all: true }) } catch {}
+  if (!list.length) throw new Error('address not found')
+  if (list.some(({ address }) => PRIVATE(address))) throw new Error('local address')
+  if (hostCheck.size > 500) hostCheck.clear()
+  hostCheck.set(host, { list, at: Date.now() })
+  return list
+}
 async function unsafe(url) {
   let u; try { u = new URL(url) } catch { return 'bad address' }
   if (!/^https?:$/.test(u.protocol)) return 'not a web page'
-  const host = u.hostname.replace(/^\[|\]$/g, '')
-  if (/^localhost$|\.localhost$|\.local$|\.internal$|\.lan$/i.test(host)) return 'local address'
-  if (net.isIP(host)) return PRIVATE(host) ? 'local address' : null
-  const hit = hostCheck.get(host)
-  if (hit && Date.now() - hit.at < 15e3) return hit.why
-  let why = null
-  try { if ((await dns.lookup(host, { all: true })).some(({ address }) => PRIVATE(address))) why = 'local address' } catch { why = 'address not found' }
-  if (!why) hostCheck.set(host, { why, at: Date.now() })
-  return why
+  try { await publicAddresses(u.hostname); return null } catch (e) { return e.message }
+}
+
+// Everything Edge opens goes through this small proxy on 127.0.0.1, which connects only to public addresses. Redirects,
+// frames, scripts, websockets and names that change their address in between all pass here, so a web page has no way
+// around the check. HTTPS stays encrypted from Edge to the site.
+function startGuard(resolve = publicAddresses) {
+  const to = (list) => ({ lookup: (_h, o, cb) => (o?.all ? cb(null, list) : cb(null, list[0].address, list[0].family)) })
+  const server = http.createServer(async (req, res) => {
+    const refuse = (code) => { if (!res.headersSent) res.writeHead(code); res.end() }
+    try {
+      const u = new URL(req.url)
+      if (u.protocol !== 'http:') return refuse(403)
+      const list = await resolve(u.hostname)
+      const headers = { ...req.headers }; delete headers['proxy-connection']; delete headers['proxy-authorization']
+      const out = http.request({ host: u.hostname.replace(/^\[|\]$/g, ''), port: u.port || 80, method: req.method, path: u.pathname + u.search, headers, ...to(list) }, (r) => { res.writeHead(r.statusCode, r.headers); r.on('error', () => res.destroy()); r.pipe(res) })
+      out.on('error', () => refuse(502)); res.on('close', () => out.destroy())
+      req.pipe(out)
+    } catch { refuse(403) }
+  })
+  server.on('connect', async (req, socket, head) => {
+    socket.on('error', () => {})
+    try {
+      const u = new URL('http://' + req.url), port = Number(req.url.match(/:(\d+)$/)?.[1]) || 443
+      const list = await resolve(u.hostname)
+      const out = net.connect({ host: u.hostname.replace(/^\[|\]$/g, ''), port, ...to(list) }, () => { socket.write('HTTP/1.1 200 Connection Established\r\n\r\n'); if (head.length) out.write(head); out.pipe(socket); socket.pipe(out) })
+      out.on('error', () => socket.destroy()); out.on('close', () => socket.destroy()); socket.on('close', () => out.destroy())
+    } catch { socket.end('HTTP/1.1 403 Forbidden\r\n\r\n') }
+  })
+  return new Promise((res, rej) => { server.once('error', rej); server.listen(0, '127.0.0.1', () => res(server)) })
 }
 
 async function read(url, { maxChars = 4000, timeoutMs = 15000 } = {}) {
@@ -191,4 +231,4 @@ async function research(query, { pages = 3 } = {}) {
   return results.map((r, i) => ({ ...r, text: opened[i]?.text || '' }))
 }
 
-module.exports = { search, read, research, close, unsafe }
+module.exports = { search, read, research, close, unsafe, startGuard }
