@@ -86,6 +86,7 @@ const DEFAULTS = {
   tidyNotes: true, // after dictation, the model writes a title and a short summary
   learn: true, // after a few quiet minutes the model updates what it knows about the user and its own manner with them
   // window
+  seasonTheme: 'auto', // auto = Halloween, Christmas, New Year and Valentine by the date; off; or one of L.SEASONS always
   alwaysOnTop: true,
   hotkeyShow: 'Control+Alt+M',
   hotkeyDictate: 'Control+Alt+N',
@@ -1628,7 +1629,11 @@ function foundModels() {
   walk(path.join(HOME, '.lmstudio', 'models'), /^(?!mmproj|mtp-).*\.gguf$/i, list.llm, 3)
   return list
 }
-ipcMain.handle('settings:get', () => ({ settings, defaults: DEFAULTS, found: foundModels(), dataDir: DATA, hotkeysTaken }))
+ipcMain.handle('settings:get', () => ({ settings, defaults: DEFAULTS, found: foundModels(), dataDir: DATA, hotkeysTaken, season: L.seasonFor(settings.seasonTheme) }))
+// Murmur can stay open for weeks: the theme changes by itself when its day comes
+let seasonShown = L.seasonFor(settings.seasonTheme)
+function sendSeason() { const s = L.seasonFor(settings.seasonTheme); if (s !== seasonShown) { seasonShown = s; win?.webContents.send('season', s) } }
+setInterval(sendSeason, 60000)
 // Only known settings, with the right shape, may be saved through IPC: the renderer is trusted, but a bad or
 // stray value here would otherwise be persisted and handed to the servers Murmur spawns.
 function cleanSettingsUpdate(next) {
@@ -1643,7 +1648,7 @@ function cleanSettingsUpdate(next) {
   for (const [k, [lo, hi]] of Object.entries(intRanges)) { const v = int(next[k], lo, hi); if (v !== undefined) out[k] = v }
   const numRanges = { temperature: [0, 5], vadLevel: [0, 1], recallMin: [0, 1] }
   for (const [k, [lo, hi]] of Object.entries(numRanges)) { const v = num(next[k], lo, hi); if (v !== undefined) out[k] = v }
-  const enumKeys = { llmMode: ['managed', 'external'], webSearch: ['auto', 'button', 'off'], embedDtype: ['q8', 'q4', 'fp16', 'fp32'], vad: ['silero', 'level'] }
+  const enumKeys = { llmMode: ['managed', 'external'], webSearch: ['auto', 'button', 'off'], embedDtype: ['q8', 'q4', 'fp16', 'fp32'], vad: ['silero', 'level'], seasonTheme: ['auto', 'off', ...Object.keys(L.SEASONS)] }
   for (const [k, ok] of Object.entries(enumKeys)) if (ok.includes(next[k])) out[k] = next[k]
   const strLimits = { llamaServer: 4096, llmModel: 4096, llmDraft: 4096, llmVision: 4096, whisperServer: 4096, whisperModel: 4096, embedDir: 4096, embedModel: 512, externalModel: 512, externalKey: 1024, micDevice: 512, hotkeyShow: 128, hotkeyDictate: 128, hotkeyScreen: 128, hotkeyType: 128, llmArgs: 8000, systemPrompt: 100000 }
   for (const [k, max] of Object.entries(strLimits)) { const v = str(next[k], max); if (v !== undefined) out[k] = v }
@@ -1674,6 +1679,7 @@ ipcMain.handle('settings:set', (_e, next) => {
   if (changed(['embedDir', 'embedModel', 'embedDtype'])) { vectors.clear(); chatVectors.clear(); startEmbedder() }
   if (changed(['hotkeyShow', 'hotkeyDictate', 'hotkeyScreen', 'hotkeyType'])) registerHotkeys()
   if (changed(['startAtLogin'])) applyLogin()
+  sendSeason()
   if (changed(['vad']) && settings.vad === 'silero') vadLoad()
   if (changed(['autoUpdate']) && settings.autoUpdate) { setupUpdater(); updateCheck?.() }
   win?.setAlwaysOnTop(!!settings.alwaysOnTop)

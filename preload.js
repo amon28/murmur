@@ -73,6 +73,7 @@ contextBridge.exposeInMainWorld('murmur', {
   },
   status: () => ipcRenderer.invoke('status'),
   onStatus: on('status'),
+  onSeason: on('season'),
   onDictateHotkey: on('hotkey:dictate'),
   onTypeHotkey: on('hotkey:type'),
   win: { minimize: () => ipcRenderer.invoke('win:minimize'), close: () => ipcRenderer.invoke('win:close'), pin: () => ipcRenderer.invoke('win:pin') },

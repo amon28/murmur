@@ -265,4 +265,14 @@ function chatToMarkdown(c) {
 }
 const fileName = (t, fallback = 'note') => String(t || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '').slice(0, 60).trim().replace(/\.+$/, '') || fallback
 
-module.exports = { isHintEcho, REPEATS, nextRepeat, previewText, chatToMarkdown, fileName, smallTalk, noiseFloor, forkAt, switchFork, allMessages, settleIntent, NOTE_HINT, PAST_HINT, splitArgs, dropSpecArgs, argValue, firstWords, keyWords, STOP, parseWhen, extractNoteBlocks, CHARS_PER_TOKEN, fitWindow, shareFileChars, INTENT, INTENT_SCHEMA, intentUserText, intentByWords, ASK_PAST, ASK_NOTE, SAVE_NOTE, whisperHints, newerVersion, parseChangelog }
+// ---------- themes for the season ----------
+// first and last day, month then day; New Year runs over the end of the year
+const SEASONS = { halloween: [1015, 1031], christmas: [1201, 1226], newyear: [1227, 105], valentine: [207, 214] }
+function seasonOn(date = new Date()) {
+  const d = (date.getMonth() + 1) * 100 + date.getDate()
+  return Object.keys(SEASONS).find((k) => { const [a, b] = SEASONS[k]; return a <= b ? d >= a && d <= b : d >= a || d <= b }) || ''
+}
+// the setting: auto = by the date, off, or one of them all the time. '' = Murmur's own look
+const seasonFor = (setting, date) => (setting === 'auto' ? seasonOn(date) : SEASONS[setting] ? setting : '')
+
+module.exports = { SEASONS, seasonFor, isHintEcho, REPEATS, nextRepeat, previewText, chatToMarkdown, fileName, smallTalk, noiseFloor, forkAt, switchFork, allMessages, settleIntent, NOTE_HINT, PAST_HINT, splitArgs, dropSpecArgs, argValue, firstWords, keyWords, STOP, parseWhen, extractNoteBlocks, CHARS_PER_TOKEN, fitWindow, shareFileChars, INTENT, INTENT_SCHEMA, intentUserText, intentByWords, ASK_PAST, ASK_NOTE, SAVE_NOTE, whisperHints, newerVersion, parseChangelog }

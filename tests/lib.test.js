@@ -178,3 +178,10 @@ test('previewText, chatToMarkdown, fileName', () => {
   assert.match(out, /^# Trip\n/); assert.match(out, /📎 a\.pdf\n\nHi/); assert.match(out, /- \[A b\]\(https:\/\/x\.y\)/); assert.equal(out.match(/^## /gm).length, 2)
   assert.equal(L.fileName('a/b: c?'), 'ab c'); assert.equal(L.fileName('...'), 'note'); assert.equal(L.fileName('', 'conversation'), 'conversation')
 })
+
+test('seasonFor: by the date, off, or always one', () => {
+  const on = (m, d) => L.seasonFor('auto', new Date(2026, m - 1, d, 12))
+  const want = { halloween: [[10, 15], [10, 31]], christmas: [[12, 1], [12, 25], [12, 26]], newyear: [[12, 27], [12, 31], [1, 1], [1, 5]], valentine: [[2, 7], [2, 14]], '': [[10, 14], [11, 1], [11, 30], [1, 6], [2, 6], [2, 15], [7, 1]] }
+  for (const [name, days] of Object.entries(want)) for (const [m, d] of days) assert.equal(on(m, d), name, `${m}/${d}`)
+  assert.equal(L.seasonFor('off', new Date(2026, 11, 25)), ''); assert.equal(L.seasonFor('halloween', new Date(2026, 11, 25)), 'halloween'); assert.equal(L.seasonFor('nonsense'), '')
+})

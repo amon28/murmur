@@ -110,6 +110,27 @@ function paintStatus(s) {
 M.onStatus(paintStatus)
 M.status().then(paintStatus)
 
+// ---------- themes for the season ----------
+// The colours and the decoration down the sides are in style.css under [data-season]
+const SEASON = {
+  halloween: { icon: '🎃', hi: 'Happy Halloween!' },
+  christmas: { icon: '🎄', hi: 'Merry Christmas!' },
+  newyear: { icon: '🎆', hi: 'Happy New Year!' },
+  valentine: { icon: '💘', hi: "Happy Valentine's Day!" },
+}
+let season = ''
+function setSeason(name) {
+  season = SEASON[name] ? name : ''
+  const s = SEASON[season], b = $('#season')
+  if (s) document.documentElement.dataset.season = season; else delete document.documentElement.dataset.season
+  b.hidden = !s; b.textContent = s?.icon || ''
+  b.title = s ? `${s.hi} Click to change or turn off the theme` : ''; b.setAttribute('aria-label', b.title)
+  const hi = $('.empty .hi'); if (hi) hi.textContent = greeting()
+}
+const greeting = () => (season ? SEASON[season].hi : 'Hi!') + ' Talk or type.'
+M.onSeason(setSeason)
+$('#season').onclick = () => { subTab = 'app'; openDrawer('settings') }
+
 // ---------- chat ----------
 const chatBox = $('#chat')
 chatBox.addEventListener('click', onRichClick)
@@ -135,7 +156,7 @@ new ResizeObserver(() => scrollDown()).observe(chatBox) // the dictation panel o
 function showEmpty() {
   if (chatBox.children.length) return
   const e = el('div', 'empty')
-  e.append(el('b', '', 'Hi! Talk or type.'), el('span', '', 'Your notes are remembered and brought up when they matter.'))
+  e.append(el('b', 'hi', greeting()), el('span', '', 'Your notes are remembered and brought up when they matter.'))
   const go = el('div', 'starters')
   for (const [icon, label, hint, run] of [
     ['mic', 'Talk', 'Say something; it is sent when you pause', () => $('#talk').click()],
@@ -1501,6 +1522,9 @@ const FIELDS = [
     ['recallCount', 'number', 'Notes brought into a chat (max)', { adv: 1 }],
     ['recallMin', 'number', 'How close a note must be (0-1)', { step: 0.01, adv: 1 }],
   ]],
+  ['Theme', null, 'app', [
+    ['seasonTheme', 'select', 'Seasonal theme', { options: [['auto', 'By the date (recommended)'], ['off', 'Off'], ['halloween', '🎃 Halloween, always'], ['christmas', '🎄 Christmas, always'], ['newyear', '🎆 New Year, always'], ['valentine', '💘 Valentine, always']] }],
+  ]],
   ['Window', null, 'app', [
     ['alwaysOnTop', 'check', 'Keep on top of other windows'],
     ['closeToTray', 'check', 'Closing keeps Murmur in the tray (reminders still come)'],
@@ -1660,7 +1684,7 @@ function readSnippets() {
 
 // ---------- start ----------
 ;(async () => {
-  settings = (await M.settings.get()).settings
+  const got = await M.settings.get(); settings = got.settings; setSeason(got.season)
   $('#pin').classList.toggle('on', !!settings.alwaysOnTop)
   await loadHistory()
   await renderSetup(false) // only shows itself when a required model is missing

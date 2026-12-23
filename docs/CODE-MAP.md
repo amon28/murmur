@@ -27,7 +27,7 @@ flowchart LR
 | File | What is in it |
 |---|---|
 | `main.js` | Everything with side effects, in sections marked `// ----------`: servers, embedder, notes, chat, learning, recall, attachments, speech, typing by voice, screen capture, settings, downloads, window and tray, updates. |
-| `lib.js` | Pure functions, all testable: intent prompt and word lists, note blocks, history window, branches, repeating reminders, export text, changelog. |
+| `lib.js` | Pure functions, all testable: intent prompt and word lists, note blocks, history window, branches, repeating reminders, themes by date, export text, changelog. |
 | `vecstore.js` | Vectors on disk: one append-only binary file, compacted when half of it is dead. |
 | `embedder.mjs` | Child process that turns text into vectors, so loading the model never freezes the window. |
 | `websearch.js` | Asks Bing, Brave and Google through Edge, merges, reads the top pages. `startGuard` is the proxy that lets Edge reach public addresses only. |

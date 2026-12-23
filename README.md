@@ -50,6 +50,7 @@ one. It replaces the app in place, keeps the shortcut, and leaves notes, chats a
 - ☰ **You**: Murmur learns as you talk. Every few messages, in a quiet moment, it notes facts about you (name, work,
   likes, how you like answers) and grows its own personality with you. 👍/👎 under a reply tell it what you like.
   You can read, edit, add or remove all of it, turn learning off, or start over. It never leaves your PC.
+- 🎄 **Themes for the season** come on by date (Halloween, Christmas, New Year, Valentine); Settings › App › Theme keeps one on or turns them off.
 - ☰ **Settings**: models, mic, web search, hotkeys, Downloads. **Think before answering** lets Gemma reason first
   (💭 above the reply, click to read it): better on tricky questions, a second or two slower.
 - 📷 **Ask about the screen** (`Ctrl+Alt+S`): drag a box around part of the screen; it is attached to your next message.

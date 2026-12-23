@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 — 2026-12-23
 **New**
+- **Themes for the season:** Halloween (Oct 15–31), Christmas (Dec 1–26), New Year (Dec 27–Jan 5) and Valentine (Feb 7–14) come on by themselves. Keep one all the time, or turn them off, in Settings › App › Theme.
 - **Find in a conversation** (Ctrl+F or `/find`), and searching all chats (Ctrl+K) opens the one you pick at the words you looked for.
 - **Repeating reminders:** every day, on weekdays, every week or every month, set with the bell in a note. When a reminder comes up you can snooze it: 10 minutes, an hour, or tomorrow morning.
 - **Export a conversation** as a Markdown file, from the Chats list or with `/export`.
