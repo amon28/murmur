@@ -38,7 +38,10 @@ one. It replaces the app in place, keeps the shortcut, and leaves notes, chats a
   in its own offline, sandboxed window. The ring by the status dots shows how full the conversation is.
 - **/ commands:** type `/` for the list (`/new`, `/web`, `/note`, `/remind`, `/regen`, `/edit`, `/read`, `/think`, `/help`…).
   **Snippets** are your own prompts as `/name`: `{{text}}` is what follows the name (or the clipboard). Settings › Snippets.
-- ☰ **Chats**: every conversation is kept; open, search, rename or delete old ones. `+` starts a new one.
+- ☰ **Chats**: every conversation is kept; open, search, rename, export or delete old ones. `+` starts a new one.
+- **Reminders** can repeat (every day, on weekdays, every week, every month): set it with the bell in a note. When one comes up you can snooze it.
+- **Keys:** `Ctrl+N` new conversation, `Ctrl+F` find in this one, `Ctrl+K` search all, `Ctrl+Shift+N` new note, `Ctrl+,` settings,
+  `↑` in an empty box edits your last message.
 - "Remind me tomorrow at 9 to call the plumber" sets a reminder: a Windows notification pops up at that time.
 - ☰ **Notes**: search by meaning; filter by 📌 pinned, ⏰ reminders, #tags (write `#errands` in a note) or 🗑 Trash.
   In a note: `- [ ]` lines become tick boxes, 📌 pins it, ⏰ sets a reminder, ✨ adds a summary or a to-do list, and
@@ -72,11 +75,12 @@ Models already on the PC (LM Studio, OBS LocalVocal) are used instead of downloa
 ```
 npm install
 npm start          # run from source (first copies the chat's formatting libraries into renderer\vendor)
-npm test           # unit tests (lib.js, vecstore.js)
+npm test           # unit tests (lib.js, vecstore.js, the web search guard)
 npm run eval:intent -- --cpu   # scores the intent check on 60 labelled messages (starts its own model server)
 npm run dist       # makes dist\Murmur-Setup-<version>.exe, latest.yml and the .blockmap
 ```
-Before a release: bump `version` in package.json and add a `## <version> — <date>` section at the top of
+How the code fits together: [docs/CODE-MAP.md](docs/CODE-MAP.md).
+Before a release: bump `version` in package.json and turn `## Unreleased` into a `## <version> — <date>` section at the top of
 CHANGELOG.md (the test checks that they match; the app shows that section after the update).
 
 ## Publishing an update

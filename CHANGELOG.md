@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+**New**
+- **Find in a conversation** (Ctrl+F or `/find`), and searching all chats (Ctrl+K) opens the one you pick at the words you looked for.
+- **Repeating reminders:** every day, on weekdays, every week or every month, set with the bell in a note. When a reminder comes up you can snooze it: 10 minutes, an hour, or tomorrow morning.
+- **Export a conversation** as a Markdown file, from the Chats list or with `/export`.
+- **Keys:** Ctrl+N new conversation, Ctrl+Shift+N new note, Ctrl+, settings, ↑ in an empty box edits your last message. `/help` lists them.
+- **Older messages** of a long conversation can be shown; before, only the last 80 were on screen.
+
+**Tidier**
+- The message box has the full width, with its buttons underneath. The conversation's name has room in the title bar.
+- Settings shows what most people need; the rest is under Advanced. Hotkeys are set by pressing them, and one that another app already uses is marked. Changes you have not saved stay when you look at another tab.
+- Everything fits in the smallest window; before, some buttons were cut off.
+- Scrolling up while a reply is being written stays where you are.
+
+**Fixed**
+- **Copy** buttons work again: the window was refusing its own permission.
+- **Web search:** a page could still reach your local network by redirecting there or through a websocket. All its traffic now passes a check that connects only to public addresses.
+- **A message could land in the wrong conversation** if you opened another one right after sending it. Leaving a chat while its reply is written and coming back now shows the reply.
+- **A damaged notes file** was restored from the backup only until the next start, and could then come up empty.
+- **Microphone:** stopping while it was still opening could leave it on.
+- Short words like "hi" are no longer dropped when they happen to be inside a name in your notes.
+- An AI summary or to-do list is no longer lost when the note is changed meanwhile; your own chat title is no longer replaced; learning no longer removes the wrong fact.
+- With web search off, or only with the button, the model can't start a search by itself.
+- A server program that can't run, or a full disk during a download, is reported instead of crashing Murmur. An error in the middle of a reply is shown.
+
 ## 0.8.4 — 2026-12-20
 **Fixed**
 - **Chat:** sending a new message while a reply (especially a web search) is still running no longer mixes up or loses replies; Stop also stops searches and memory lookups at once.
